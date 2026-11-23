@@ -170,6 +170,44 @@ step('mergeLinkedBins：并上 base 清单，大小写不敏感去重', () => {
   return added.join(', ');
 });
 
+step('mergeLinkedBins：linked 写成一行时不能留下裸字符串', () => {
+  // ritobin 对短清单会写成一行；Lucian skin72 就是这样，旧实现会在列表外面留一串
+  // `"DATA/..."`，py→bin 报 Top-level bin entries are written 'name: type = value'
+  const inline = skinPy().replace(
+    /linked: list\[string\] = \{[\s\S]*?\n\}/,
+    'linked: list[string] = { "DATA/Characters/Rumble/Rumble.bin", "DATA/Characters/Rumble/Animations/Skin3.bin" }'
+  );
+  assert.equal(inline.includes('linked: list[string] = { "DATA/Characters/Rumble/Rumble.bin"'), true);
+  const { text, added } = mergeLinkedBins(inline, ['data/characters/rumble/skins/skin3.bin']);
+  assert.deepEqual(added, ['data/characters/rumble/skins/skin3.bin']);
+  // 只剩一个 linked 头，且它是多行块：头行后面直到 `}` 只能有带引号的条目
+  assert.equal((text.match(/^\s*linked: list\[string\] = \{/gm) || []).length, 1);
+  const lines = text.split('\n');
+  const start = lines.findIndex((line) => /^\s*linked: list\[string\] = \{/.test(line));
+  assert.equal(lines[start].trim(), 'linked: list[string] = {');
+  const close = lines.findIndex((line, index) => index > start && line.trim() === '}');
+  assert.ok(close > start, '要有独立的右括号行');
+  for (const line of lines.slice(start + 1, close)) {
+    assert.match(line.trim(), /^"[^"]+"$/, `列表里不能有裸内容: ${line}`);
+  }
+  // 头行后面不能再出现第二个 `linked:` 或残留的原行
+  assert.equal(text.split('linked: list[string]').length, 2);
+  assert.deepEqual(readLinkedBins(text), [
+    'DATA/Characters/Rumble/Rumble.bin',
+    'DATA/Characters/Rumble/Animations/Skin3.bin',
+    'data/characters/rumble/skins/skin3.bin',
+  ]);
+  // 括号配平（原实现这里会把列表提前闭合）
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === '{') depth++;
+    else if (ch === '}') depth--;
+    assert.ok(depth >= 0);
+  }
+  assert.equal(depth, 0);
+  return `3 条，压缩成多行块`;
+});
+
 step('dropChampionSkinId + ensureSkinParent', () => {
   const noId = dropChampionSkinId(skinPy());
   assert.deepEqual(noId.removed, ['championSkinId: i32 = 68003']);

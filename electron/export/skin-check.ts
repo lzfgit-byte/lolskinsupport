@@ -55,10 +55,13 @@ export interface SkinCheckProblem {
  *   7 → 8：英雄专属补丁层（`skin-patches/`，`applySkinPatch()`）：游戏数据里根本不存在
  *   那段定义时（Rumble 的 R 燃烧特效）由补丁把数据块插进 base-slot 的 bin。没登记补丁的
  *   英雄走纯数据流程，包内容和 7 一样，只是版本号变了。
+ *   8 → 9：修 `mergeLinkedBins()` 对「一行写完的 `linked`」的处理（Lucian skin72 这种）。
+ *   以前会把列表提前闭合，后续路径全落在列表外面，py→bin 失败、包里没有 `skin0.bin`
+ *   （身份条目缺失），但构建仍报成功。版本 +1 让这类旧包按「旧版本」重新生成。
  *
  * `checkHasSkins()` / `autoBuildSkin()` 看到旧版本会把包当成「没有」，重新生成一次。
  */
-export const SKIN_ARCHIVE_BUILDER = 8;
+export const SKIN_ARCHIVE_BUILDER = 9;
 
 export interface SkinCheckResult {
   /** 检查通过 */

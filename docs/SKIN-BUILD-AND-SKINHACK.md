@@ -232,7 +232,7 @@ loadSkinDataByFile(wadPath, skinIndex)          electron/export/load-skin-data.t
 
 #### 1.6.5 验收（每次都一样）
 
-1. `<zip>.check.json`：`ok: true`，`builder` 等于 `SKIN_ARCHIVE_BUILDER`（当前 8）；
+1. `<zip>.check.json`：`ok: true`，`builder` 等于 `SKIN_ARCHIVE_BUILDER`（当前 9）；
 2. 构建日志里这几句都在（缺哪句就说明哪一层没走）：
    `[base-slot] … 皮肤自己的 bin 随包` / `bin 只留 …` / `[检查] … 通过 LTK 名字检查`；
 3. 游戏内看四项：**模型 + 待机/走路动作**、**Q**、**E**、**R**（Rumble 68_3 的验收基准就是
@@ -744,6 +744,7 @@ Switch_AkaliSkin102_Footsteps_Brush    ← 同上
 | 改完还是缺特效，翻遍游戏数据都找不到那段定义 | 某个技能（Rumble 的 R）纯数据重建后完全没有特效 | 缺的是 props 里的**触发条件**（游戏数据没有），粒子定义本身在皮肤 bin 里；`mResourceResolver` 只能引用同一个 bin 的条目 → 走英雄专属补丁（§4.2.2） |
 | 补丁插进去了但游戏里还是不亮 | 包里能看到 `VfxSystemDefinitionData`，游戏不渲染 | 没人引用它。`PersistentVfxData.effectKey` 要在 `Resources.resourceMap` 里解析得到，R 的燃烧引用（`0x74ad149b`）也要指过来 —— `resourceMap.set`（§4.2.2） |
 | 同一段特效渲染两遍（Q 的火焰两个方向） | 特效出现了，但方向/位置有两份 | 同一个粒子被两套 key 各解析一遍：base 皮肤那份 resolver 里的 key 和皮肤自己的 key 都指向同一段粒子。用 `resourceMap.remove` 删掉多的那套（§4.2.2，Rumble 的 `0x52c319c0`/`0x55c31e79`） |
+| 构建弹「构建成功」，进游戏什么都没换 | 构建日志里有一大段 `Top-level bin entries are written 'name: type = value'`，包里没有 `data/characters/<英雄>/skins/skin0.bin` | 皮肤 py 的 `linked` 是短清单（ritobin 写成一行，Lucian 236_72 就是），`mergeLinkedBins()` 旧实现把列表提前闭合，新路径全落在列表外 → `skin0.bin` 转不出来；旧代码只看 zip 在不在，所以报成功。builder 9 修：`linked` 整块重写成多行；身份 bin 缺失 / 封包失败直接让构建失败 |
 | 换版本后旧包还是老样子 | 界面里已经有 zip，不会重新生成 | 包内容版本变了（`SKIN_ARCHIVE_BUILDER`），旧包会被当成「没有」自动重建；想强制重来就点「构建并注入」（每次都重新出包），或手动删掉那个 zip 和 `.check.json` |
 | 直接改语言 WAD 里的语音 bank | 某些语言没声音 | 用语言无关的 sidecar（§4.5） |
 | 转文本时没屏蔽 LTK 共享缓存 | 同一份 bin 在不同机器上转出来的文本不一样（装了 LTK Manager 的会解出名字，没装的全是哈希），排查时对不上 | 转换时用 `--hashtable-dir` 指到空目录，只用我们自己的精简表（见 `ritobin.ts`） |

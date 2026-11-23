@@ -185,17 +185,14 @@ export const autoBuildSkin = async (
     return { ok: false, existed: false, path: skinPath, error };
   }
 
-  if (force) {
-    // 真正开始构建之前才删：上面这些前置检查（WAD、皮肤 id、工具环境）没过时，
-    // 不该把上一次还能用的包删掉。删完构建失败也不会「旧包冒充成功」
-    // （下面 `const ok = existsSync(skinPath)` 就是看有没有文件）。
-    const removed = discardSkinArchive(skinPath);
-    LogMsgUtil.sendLogMsg(
-      `[构建] 强制重新构建 ${heroId}_${skinId}${
-        removed ? '（已删掉旧包和检查结果）' : '（原来没有包）'
-      }`
-    );
-  }
+  // 走到这里就是要重新出包（没包 / 旧版本 / 上次没过检查 / 强制重建）：先把旧包和
+  // 检查结果删掉。上面那些前置检查（WAD、皮肤 id、工具环境）没过时不能删 —— 但一旦
+  // 开始构建，失败也不能留着旧包冒充成功（这里和 `loadSkinDataByFile` 都靠文件在不在
+  // 判断结果，以前中途失败时旧 zip 还在，页面就弹「构建成功」）。
+  const removed = discardSkinArchive(skinPath);
+  LogMsgUtil.sendLogMsg(
+    `[构建] 重新构建 ${heroId}_${skinId}${removed ? '（已删掉旧包和检查结果）' : '（原来没有包）'}`
+  );
 
   showBuildWindow(`构建皮肤 ${heroId}_${skinId}`);
   let lastError = '';
@@ -210,7 +207,9 @@ export const autoBuildSkin = async (
     setBuildLogSink(null);
   }
 
-  const ok = existsSync(skinPath);
+  // 只认「这次构建真的产出了可用的包」：zip 存在还要不是几百字节的空包
+  // （以前只判 existsSync，mid-build 失败留下的旧包 / 空包都会被报成成功）。
+  const ok = existsSync(skinPath) && !isEmptySkinArchive(skinPath);
   updateBuildWindow({
     percent: 100,
     state: ok ? 'success' : 'error',

@@ -101,11 +101,16 @@ Electron 主进程 ──(TCP JSON, 127.0.0.1:46321-46340)──> LeagueToolFlop
 
 1. `doMkOverlay()` 直接调 `f_rebuildSkin()`（主进程 `autoBuildSkin(wadPath, heroId, skinId, true)`），
    不走 `ensureSkinBuilt()`（那条路「包还在就跳过」，改过生成逻辑以后点按钮注入的还是旧包）；
-2. 主进程 `discardSkinArchive()` 先删掉 `skins\<suffix>\<heroId>\<heroId>_<n>.zip` 和旁边的
-   `.check.json`（只删皮肤目录下的文件，路径不在皮肤目录里就跳过并写日志），再走完整生成；
-3. 成功（zip 重新出现）才注入：`mkOverlay()` → `injectSkin(..., record = false)`，
-   只装进 LTK Manager 并启用，不写「皮肤使用中」的账本；
-4. 构建期间按钮转圈，连点无效；失败时旧包已经被删掉，所以不会出现「拿旧包冒充构建成功」。
+2. 主进程 `autoBuildSkin()` 在**真正开始构建前**删掉
+   `skins\<suffix>\<heroId>\<heroId>_<n>.zip` 和旁边的 `.check.json`
+   （只删皮肤目录下的文件，路径不在皮肤目录里就跳过并写日志）。这条对「没包 / 旧版本 /
+   上次没过检查 / 强制重建」都生效 —— 不然中途失败时旧包还在，就会被当成「构建成功」。
+   前置检查（WAD、皮肤 id、工具环境）没过时仍然不删；
+3. 生成流程必须真的产出 `data/characters/<英雄>/skins/skin0.bin`（身份条目）才封包：
+   缺了它（比如 py→bin 失败）直接让这次构建失败，不写 zip；
+4. 成功（zip 重新出现、且不是几百字节的空包）才注入：`mkOverlay()` →
+   `injectSkin(..., record = false)`，只装进 LTK Manager 并启用，不写「皮肤使用中」的账本；
+5. 构建期间按钮转圈，连点无效；失败时旧包已经被删掉，所以不会出现「拿旧包冒充构建成功」。
 
 ### 3.4 注入会话（核心）
 

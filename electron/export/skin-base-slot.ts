@@ -84,6 +84,13 @@ export const readChampionSkinName = (text: string): string => {
 
 /**
  * 把 `linked` 补成「本皮肤清单 ∪ 额外清单」（大小写不敏感去重，WAD 路径本来就不区分）。
+ *
+ * 注意要整块重写：ritobin 对短清单会写成一行
+ * （`linked: list[string] = { "a.bin", "b.bin" }`，Lucian skin72 就是），
+ * 这时 `start` 和 `end` 是同一行。以前「保留开头行 + 补条目 + 保留结尾行」的拼法会把
+ * 这一行连同它自己的右括号留在原处，新条目全落在列表外面 —— 生成的文件从第 5 行起
+ * 是一串裸字符串，py→bin 直接报
+ * `Top-level bin entries are written 'name: type = value'`，skin0.bin 转不出来。
  */
 export const mergeLinkedBins = (text: string, extra: string[]): SlotEdit => {
   const lines = text.split('\n');
@@ -101,11 +108,15 @@ export const mergeLinkedBins = (text: string, extra: string[]): SlotEdit => {
     added.push(link);
   }
   if (added.length === 0) return emptyEdit(text);
+  // 统一重写成多行：单行、多行两种输入都走同一条路径
+  const indent = ' '.repeat(indentOf(lines[start]));
+  const itemIndent = `${indent}    `;
   const rebuilt = [
-    ...lines.slice(0, start + 1),
-    ...existing.map((link) => `    "${link}"`),
-    ...added.map((link) => `    "${link}"`),
-    ...lines.slice(end),
+    ...lines.slice(0, start),
+    `${indent}linked: list[string] = {`,
+    ...[...existing, ...added].map((link) => `${itemIndent}"${link}"`),
+    `${indent}}`,
+    ...lines.slice(end + 1),
   ];
   return { text: rebuilt.join('\n'), removed: [], added };
 };

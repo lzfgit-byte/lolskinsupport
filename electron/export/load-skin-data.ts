@@ -127,12 +127,49 @@ const deleteDir = (path) => {
   }
 };
 /**
- * 执行系统命令
+ * 工具 stderr 可能很长（ritobin 一次能报十几条诊断 + 每条都把 py 的整行抄一遍），
+ * 日志/toast 里只留第一行非空内容，完整文本留在 console。
  */
-const runCommand = async (command: string, sendPregress = true, ...args: any[]) => {
-  await modToolsWrapper.execToolWithTimeout(command, args, 50000, sendPregress).catch((msg) => {
-    MessageUtil.error(msg);
-  });
+const summarizeToolError = (message: string): string => {
+  const lines = `${message}`
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  let first = lines[0] ?? '';
+  // 封装层的 `Process exited with code N:` 本身没有信息量，取它后面那行（stderr 第一行）
+  const wrapper = /^Process exited with code -?\d+:\s*(.*)$/.exec(first);
+  if (wrapper) {
+    first = wrapper[1].trim() || lines[1] || first;
+  }
+  return first.length > 300 ? `${first.slice(0, 300)}…` : first || '工具执行失败';
+};
+
+/**
+ * 执行系统命令。失败时返回错误文本（不抛）：大部分工具失败只让某个可选项缺一块，
+ * 必须成功的步骤（py→bin、封包）由调用方判断输出文件在不在。
+ *
+ * 构建中（有 buildLogSink）不弹 toast：错误进构建窗口，失败结果由 `autoBuildSkin` 统一报；
+ * 以前把整段 stderr 塞进 `MessageUtil.error`，页面上会弹一个盖住半个屏幕的巨长提示。
+ */
+const runCommand = async (
+  command: string,
+  sendPregress = true,
+  ...args: any[]
+): Promise<string | null> => {
+  try {
+    await modToolsWrapper.execToolWithTimeout(command, args, 50000, sendPregress);
+    return null;
+  } catch (error) {
+    const message = (error as Error)?.message ?? `${error}`;
+    console.error(message);
+    const brief = summarizeToolError(message);
+    if (buildLogSink) {
+      logData(` [工具报错] ${brief}`);
+    } else {
+      MessageUtil.error(brief);
+    }
+    return message;
+  }
 };
 function emptyDir(dir: string) {
   if (!fs.existsSync(dir)) {
@@ -620,7 +657,11 @@ const applyBaseSlotShell = async (options: {
           `（删掉 ${gated.removed.length} 处皮肤名 VFX 闸门：${gated.removed.slice(0, 3).join('；') || '无'}）`
       );
     } else {
-      log(` [base-slot] ${character}: skin${skinId}.py 转回 bin 失败，粒子将没有来源`);
+      // 这里失败时身份 bin 还在、包也能打出来，但游戏里读到的是 base 皮肤的样子
+      // （粒子来源整份没了）—— 以前只记一行日志，构建照样报成功，不能放过。
+      log(` [base-slot] ${character}: skin${skinId}.py 转回 bin 失败`);
+      deleteFile(overridePy);
+      throw new Error(`皮肤自己的 ${character}/skin${skinId}.bin 没生成（py→bin 失败）`);
     }
     deleteFile(overridePy);
   }
@@ -729,6 +770,24 @@ const packToWad = async (skinFolderPath, heroName, skinId, heroId) => {
       : [];
     if (packedBins.length === 0) {
       logData(` [封包失败] ${skinFolderPath}: 没有生成任何 .bin（转换失败？），不写空 WAD`);
+      return null;
+    }
+    // 身份 bin（WAD 同名角色的 skin0.bin）必须随包：皮肤自己的 skin<N>.bin、bank、
+    // 网格都在时，缺了它照样能打出几十 KB 的包，但 LTK/游戏里没有身份条目 ——
+    // 这正是「构建成功、进游戏什么都没换」的来源，不能只靠 .bin 数量判断。
+    const identityBin = path.join(
+      skinFolderPath,
+      'data',
+      'characters',
+      heroName.toLowerCase(),
+      'skins',
+      'skin0.bin'
+    );
+    if (!fs.existsSync(identityBin)) {
+      logData(
+        ` [封包失败] ${skinFolderPath}: 缺少 data/characters/${heroName}/skins/skin0.bin` +
+          '（身份 bin 没生成），不封包'
+      );
       return null;
     }
     // 构建输出的 WAD 文件路径，例如: ...\annie\skin1\1.wad.client
@@ -1046,8 +1105,11 @@ const buildSkinDataByFile = async (
         basePyOf.set(heroNameInLine, path.join(baseWork, 'skin0.py'));
       }
     }
-    const ritobinRunner = (args: string[]) =>
-      runCommand(ritobinToolPath(), false, ...args);
+    // convertBinsToPy 只要「跑一次」；错误文本由 runCommand 自己记日志/返回，
+    // 这里丢掉返回值（转没转出来由 pysHaveAnchors 判断）
+    const ritobinRunner = async (args: string[]) => {
+      await runCommand(ritobinToolPath(), false, ...args);
+    };
     if (skinPyOf.size > 0) {
       const converted = await convertBinsToPy(ritobinRunner, ritobinWork, logData);
       logData(
@@ -1230,7 +1292,18 @@ const buildSkinDataByFile = async (
                 describeSkinCheck({ problems: checkProblems })
         );
       }
-      const packCall = pyToBinsCall(pyPath);      await runCommand(packCall.command, true, ...packCall.args);
+      // 身份 bin 必须真的转出来：缺了它包还能打（皮肤自己的 skin<N>.bin、bank、网格都在），
+      // 但游戏里没有身份条目 —— 以前这里失败只弹一个 toast，autoBuildSkin 看 zip 在不在就
+      // 报「构建成功」。转不出来就让这次构建失败，别写一个假包。
+      const packCall = pyToBinsCall(pyPath);
+      const packError = await runCommand(packCall.command, true, ...packCall.args);
+      const packedBinPath = pyPath.replace(/\.py$/, '.bin');
+      if (!fs.existsSync(packedBinPath)) {
+        const detail = packError ? `：${summarizeToolError(packError)}` : '';
+        logData(` [封包失败] ${heroNameInLine}: skin0.py 没能转回 bin${detail}`);
+        deleteFile(pyPath);
+        throw new Error(`皮肤 ${heroId}_${skinId} 的 ${heroNameInLine}/skin0.bin 没生成${detail}`);
+      }
       logData(` [封包完成 ritobin] ${pyPath}`);
       deleteFile(pyPath);
       onProgress?.(
@@ -1258,23 +1331,26 @@ const buildSkinDataByFile = async (
       break;
     }
     onProgress?.(90, '打包中');
-    await packToWad(
+    // 检查结果写在 zip 旁边：注入前 `injectSkin` 读它，不通过就不加载
+    const zipPath = path.join(OUTPUT_WAD_BASE_DIR, heroId, `${heroId}_${skinId}.zip`);
+    const packedWad = await packToWad(
       path.join(OUTPUT_BASE_DIR, heroName, `skin${skinId}`),
       heroName,
       skinId,
       heroId
     );
-    // 检查结果写在 zip 旁边：注入前 `injectSkin` 读它，不通过就不加载
-    const zipPath = path.join(OUTPUT_WAD_BASE_DIR, heroId, `${heroId}_${skinId}.zip`);
-    if (fs.existsSync(zipPath)) {
-      writeSkinCheck(zipPath, {
-        ok: checkProblems.length === 0,
-        champion: checkChampion || heroName,
-        checkedAt: new Date().toISOString(),
-        problems: checkProblems,
-        builder: SKIN_ARCHIVE_BUILDER,
-      });
+    // packToWad 内部失败只返回 null（空 WAD、缺身份 bin、wad-make 报错），它可能已经删了旧包；
+    // 这里必须当成失败抛出去，否则 autoBuildSkin 又靠「zip 在不在」把失败当成功。
+    if (!packedWad || !fs.existsSync(zipPath)) {
+      throw new Error(`皮肤 ${heroId}_${skinId} 封包失败（详见构建日志）`);
     }
+    writeSkinCheck(zipPath, {
+      ok: checkProblems.length === 0,
+      champion: checkChampion || heroName,
+      checkedAt: new Date().toISOString(),
+      problems: checkProblems,
+      builder: SKIN_ARCHIVE_BUILDER,
+    });
     onProgress?.(
       100,
       checkProblems.length === 0 ? '构建完成' : '构建完成（未通过 LTK 检查，注入会被拦住）'
@@ -1329,7 +1405,10 @@ export const loadSkinData = async (idNameMap: Record<string, any>, chunkSize = 2
               `${notifyKey}`
             );
           }
-        )
+        ).catch((error) => {
+          // 单个英雄/皮肤失败不拖垮整批；失败原因写日志（批量构建的进度提示里看不到）
+          logData(` [构建失败] ${wadFile}: ${error?.message ?? error}`);
+        })
       )
     );
     const endTime = Date.now();
