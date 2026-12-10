@@ -99,6 +99,19 @@ export const f_getModToolsPath = async (): Promise<string> => {
   return executeFunction('getModToolsPath');
 };
 /**
+ * 注入后端：wadalign（新版，默认）/ ltk（旧版 LTK Manager 桥）
+ * export const getInjectionBackend = () => {}
+ */
+export const f_getInjectionBackend = async (): Promise<'wadalign' | 'ltk'> => {
+  return executeFunction('getInjectionBackend');
+};
+/**
+ * export const setInjectionBackend = (value: string) => {}
+ */
+export const f_setInjectionBackend = async (value: string): Promise<'wadalign' | 'ltk'> => {
+  return executeFunction('setInjectionBackend', value);
+};
+/**
  * export const loadSkin = async (...args: string[]) => {
  */
 export const f_loadSkin = async (heroId: string, skinId: string, skinImage: string) => {

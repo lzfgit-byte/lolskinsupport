@@ -6,6 +6,7 @@ import { getGamePath } from '../export';
 import { LogMsgUtil, MessageUtil } from '../utils/message';
 import { IS_USE_COMMAND } from '../const';
 import { ltfInjector } from '../export/ltfSession';
+import { wadAlignInjector } from '../export/wadalign-injector';
 import { gameflowMonitor } from './gameflowMonitor';
 import { lcuConnector } from './lcuConnector';
 
@@ -34,10 +35,17 @@ export const initLcu = async (win: BrowserWindow) => {
   gameflowMonitor.on('champion-selected', (args) => {
     safeSend(win, 'champion-selected', args?.championId);
   });
-  gameflowMonitor.on('phase-changed', (phase, previousPhase) => {});
+  gameflowMonitor.on('phase-changed', (phase: string) => {
+    // 一局结束后把游戏 WAD 还回去：下一局选人时会按记住的皮肤重新注入
+    // （Rose 也是在游戏结束后还原；不还原的话 WAD 会一直带着补丁）
+    if (phase === 'EndOfGame' || phase === 'PreEndOfGame' || phase === 'WaitingForStats') {
+      void wadAlignInjector.stop();
+    }
+  });
   setInterval(() => {
     safeSend(win, 'notify-lcu-connect', lcuConnector.isConnected());
-    safeSend(win, 'notify-mod-tools-connect', ltfInjector.isRunning());
+    // 注入是否在生效：两个后端取并集（新版 wadalign 写进游戏 WAD，旧版是 LTK patcher）
+    safeSend(win, 'notify-mod-tools-connect', ltfInjector.isRunning() || wadAlignInjector.isRunning());
     safeSend(win, 'notify-state', { IS_USE_COMMAND });
   }, 1000);
 };

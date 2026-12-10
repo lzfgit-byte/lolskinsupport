@@ -2,6 +2,7 @@ import { onMounted } from 'vue';
 import useGlobalState from '@/hooks/use-global-state';
 import {
   f_getGamePath,
+  f_getInjectionBackend,
   f_getInstalledPath,
   f_getModToolsPath,
   f_getMultiKillCaptureDebug,
@@ -30,6 +31,7 @@ export default () => {
     overlayConfigPath,
     toolsPath,
     installedPath,
+    injectionBackend,
   } = useGlobalState();
 
   const handleDrawOpen = () => {
@@ -38,6 +40,7 @@ export default () => {
   const loadFilePath = async () => {
     skinPath.value = await f_getSkinPath();
     skinDefaultSuffix.value = await f_getSkinDefaultSuffix();
+    injectionBackend.value = await f_getInjectionBackend();
     screenshotPath.value = await f_getScreenshotPath();
     multiKillCaptureEnabled.value = await f_getMultiKillCaptureEnabled();
     multiKillCaptureDelay.value = await f_getMultiKillCaptureDelay();

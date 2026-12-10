@@ -51,6 +51,16 @@ export const LOCALE_WATCHER_LOCALE = 'LOCALE_WATCHER_LOCALE';
 export const LOCALE_WATCHER_ENABLED = 'LOCALE_WATCHER_ENABLED';
 /** 启动游戏：Riot 客户端路径（RiotClientServices.exe） */
 export const RIOT_CLIENT_PATH = 'RIOT_CLIENT_PATH';
+/**
+ * 注入后端：
+ *  - `wadalign`：Rose 1.6 的新版 —— 把皮肤包对齐进游戏自己的 WAD（就地打补丁、
+ *    游戏前后自动写入/还原），不再依赖 LTK Manager；
+ *  - `ltk`：旧版 —— 走 LTK Manager + LeagueToolFlop 桥（保留，供回退）。
+ * 默认 `wadalign`。配置里没有这个键、或值不合法时，都回退到默认。
+ */
+export const INJECTION_BACKEND = 'INJECTION_BACKEND';
+export type InjectionBackend = 'wadalign' | 'ltk';
+export const defaultInjectionBackend: InjectionBackend = 'wadalign';
 export let IS_USE_COMMAND = false;
 export const setUseCommand = (flag: boolean) => {
   IS_USE_COMMAND = flag;

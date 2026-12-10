@@ -89,6 +89,8 @@ export const LogUtil = {
   },
 };
 const isUseCommand = ref(false);
+/** 注入后端：wadalign（新版，默认）/ ltk（旧版 LTK Manager 桥） */
+const injectionBackend = ref<'wadalign' | 'ltk'>('wadalign');
 export default () => ({
   loading,
   drawerOpen,
@@ -121,4 +123,5 @@ export default () => ({
   modToolsState,
   choseDrawerOpen,
   isUseCommand,
+  injectionBackend,
 });

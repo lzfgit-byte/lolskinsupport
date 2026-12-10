@@ -14,6 +14,7 @@
 import { lcuConnector } from '../http/lcuConnector';
 import { gameflowMonitor } from '../http/gameflowMonitor';
 import { killLeftoverManagerSync, ltfInjector } from './ltfSession';
+import { wadAlignInjector } from './wadalign-injector';
 import { stopLocaleWatcher } from './locale-watcher';
 import { stopSkinSyncMonitor } from './skin-sync';
 
@@ -40,7 +41,7 @@ export const shutdown = (): Promise<void> => {
 
 const runShutdown = async (): Promise<void> => {
   try {
-    await withTimeout(ltfInjector.shutdown(), SHUTDOWN_TIMEOUT_MS);
+    await withTimeout(Promise.all([ltfInjector.shutdown(), wadAlignInjector.shutdown()]), SHUTDOWN_TIMEOUT_MS);
   } catch (error) {
     console.warn('[EXIT] 停止注入超时或失败:', error);
     // 桥可能已经不响应了：按记录里的 pid 直接结束我们启动的 LTK Manager

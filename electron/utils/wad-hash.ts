@@ -30,7 +30,13 @@ const mergeRound = (acc: bigint, value: bigint): bigint => {
 };
 
 /** 计算路径哈希，返回 16 位小写十六进制（与 WAD 目录里的 hash 一致） */
-export const wadPathHash = (filePath: string): string => {
+export const wadPathHash = (filePath: string): string => wadPathHashBigInt(filePath).toString(16).padStart(16, '0');
+
+/**
+ * 同 `wadPathHash`，但返回 BigInt（WAD 目录本身按 u64 排序/比较用）。
+ * wadalign 的 `path_hash()`（Rose 1.6 `injection/wadalign/wad.py:50`）需要数值形态。
+ */
+export const wadPathHashBigInt = (filePath: string): bigint => {
   const buffer = Buffer.from(filePath.replace(/\\/g, '/').toLowerCase(), 'utf8');
   const length = buffer.length;
   let offset = 0;
@@ -84,5 +90,5 @@ export const wadPathHash = (filePath: string): string => {
   hash ^= hash >> 29n;
   hash = mul(hash, PRIME3);
   hash ^= hash >> 32n;
-  return hash.toString(16).padStart(16, '0');
+  return hash;
 };

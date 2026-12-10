@@ -152,3 +152,56 @@
 - 破坏性操作：标题写清对象，正文列出**完整路径 + 影响范围**；主按钮用 `danger`，
   默认焦点放在「取消」，并且必须能直接从弹窗里取消（不能只靠右上角关闭按钮）。
 - 参考实现：`src/view/components/config-page.vue` 的「一键清理所有皮肤」`a-modal`。
+
+## 七、注入后端：wadalign（新版，默认）/ ltk（旧版）（2026-12-10）
+
+对齐 Rose 1.6.0（提交 `a9b755cd`）把注入从「LTK Manager + .fantome 导入」换成
+「把皮肤包对齐进游戏自己的 WAD，就地打补丁」。两套后端都在，设置页可选。
+
+- 选型：配置键 `INJECTION_BACKEND` = `wadalign` | `ltk`，**默认 `wadalign`**；
+  读写在 `electron/export/injection-backend.ts`，界面在「皮肤设置 → 注入方式」下拉。
+  非法值/缺键一律回退默认，老配置不用迁移。
+- 新版后端代码（全部是 `electron/wadalign/`，纯 Node，不 import electron，方便单测）：
+  - `wad.ts`：WAD v3 头/目录、`contentDigest`、`pathHash`、zstd 跨帧解压
+    （**必须跳过 skippable 帧** 0x184D2A50..5F，否则解出来的内容多一截）、
+    `makeFrame`、`detFiller`、`prefixBudget`。
+  - `xxh3.ts` / `xxh3-align.ts`：XXH3-64/128 与「解出 32 字节让槽校验和命中」的闭式解算。
+  - `propbin.ts` / `bintree.ts`：PROP v3 容器与对象树的字节级读写（BIN 改写用）。
+  - `textures.ts`：TEX→DDS / BGRA8→DXT5（mod 的贴图要写成游戏自己的样子才塞得进槽）。
+  - `build.ts`：`PatchBuilder`（皮肤规则 + 通用 mod 规则的挂载点）、`ChunkMaker`、
+    `read_package`、`buildPatch`。
+  - `mods.ts`：通用 mod 规则（`read_mod_files`、`HostPool`、`ModPlacer`、BIN 拆分/重定向），
+    以及 `host_slots.json`（可借用的 Global 槽表）。
+  - `patch-store.ts`：先落记录/原始字节、再改游戏 WAD；还原逆序、失败前缀截断、
+    崩溃后下次启动还原。
+  - `electron/export/wadalign-injector.ts`：后端门面（`applySkins/stop/shutdown/recoverAtStartup`），
+    写前确认 `League of Legends.exe` 没在跑；状态在 `%LOCALAPPDATA%\lol-skin-ll\wadalign\`。
+- 分派点：`electron/export/index.ts` 的 `injectSkin` / `loadSkins` / `shoutDownModTools`、
+  `electron/export/shutdown.ts`、`electron/http/connect-league-legends.ts`（状态位取两个后端的并集）、
+  `electron/main/index.ts`（启动时 `recoverAtStartup()`）。
+- **放置规则（两条，按顺序试）**：
+  1. **皮肤规则**（`build.ts` 的 `place` / Rose `_place`）：把包当「skin0.bin + 少量替换文件」，
+     网格必须能塞回它自己那一格。本项目 13 个包里只有 Galio 走这条。
+  2. **通用 mod 规则**（`mods.ts`，Rose `mods.py`）：文件按路径哈希找槽；放不下的
+     （大网格、新路径）借 `host_slots.json` 里的 Global 空闲槽，并把 BIN 里指向它的
+     路径/哈希改指过去；BIN 太大就切几份、用 stub 链接。**其余 12 个包走这条。**
+     对拍结果：**13/13 包与 Python 完全一致**（WAD 名/大小/toc sha256、每个槽的
+     `(off,csz)`、解压后字节的 sha256，共 334 个槽）。
+- **范围：只注入皮肤包**（用户 2026-12-10 明确）。地图、字体、播报、界面这些自定义 mod
+  不在范围内，`build.ts` 的 `add()` 遇到非皮肤包会直接报错；`.modpkg` 也明确报错。
+- **GameData 不支持**：带 `META/game_data/*.yaml` 或 `info.json` 的 `Layers[].GameData` 的包
+  整包 left out（皮肤路径和 mod 路径都一样），绝不「放下皮肤、悄悄丢掉编辑」。
+- **放置缓存/对象索引（`plans.py`、`objindex.py`）没移植**：只影响速度，不影响结果。
+- **地图 ID**：注入发生在选人界面，那时还不知道地图。注入器按 `[11, 12, null]` 的阶梯
+  构建（召唤峡谷 → 嚎哭深渊 → 不知道地图）。地图 ID 只影响「借哪张地图的
+  `_events.bnk` 槽」和地图 WAD 的文件；借错了顶多少个音效，不会写坏。
+- **zstd 帧差异**：Node 的 zstd 与 Python `zstandard` 压出来的帧长度略有不同
+  （抽样 −80…+8694 B）。正确性只要求「解压回来等于目标 + 校验和命中」，
+  对拍比的是解压后的字节，不是槽字节。新包在槽预算临界处选槽可能与 Rose 分叉。
+
+- 测试：`npm run wadalign:test`（xxh3 / xxh3-align / propbin / bintree / textures /
+  patch-store / mods 的 13 包对拍 / 真实包端到端）。对拍基准是 Rose 的 Python 实现：
+  `%TEMP%\rose-160` + `%TEMP%\rose-ref` 虚拟环境；13 个真实包与 Python **逐槽一致**。
+- 安全：`PatchStore` 只在游戏 `DATA/FINAL` 的 WAD 数据区写、头目录不动；
+  **任何测试都不许往游戏目录或用户数据目录写**，只在 `%TEMP%` 的副本上做。
+

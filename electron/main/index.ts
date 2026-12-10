@@ -12,6 +12,7 @@ import { lcuConnector } from '../http/lcuConnector';
 import { gameflowMonitor } from '../http/gameflowMonitor';
 import { initLocaleWatcher, stopLocaleWatcher } from '../export/locale-watcher';
 import { killLeftoverManagerSync } from '../export/ltfSession';
+import { wadAlignInjector } from '../export/wadalign-injector';
 import { ensureToolsConfigured } from '../export/tools-env';
 import { isShutdownFinished, shutdown } from '../export/shutdown';
 import { startSkinSyncMonitor } from '../export/skin-sync';
@@ -104,6 +105,12 @@ app.whenReady().then(async () => {
     console.warn('[TOOLS] 对齐工具路径失败:', error);
   }
   await createWindow();
+  // 上次崩溃/被杀时留下的 WAD 补丁：游戏没在跑就还回去（见 wadalign-injector.ts）
+  try {
+    await wadAlignInjector.recoverAtStartup();
+  } catch (error) {
+    console.warn('[WADALIGN] 启动恢复失败:', error);
+  }
   // 皮肤自动同步：按设置定时检查 LeagueSkins 清单，有变化就下载
   startSkinSyncMonitor();
 });

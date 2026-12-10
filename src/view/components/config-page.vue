@@ -16,6 +16,22 @@
         <a-tab-pane key="skin" tab="皮肤设置">
           <div class="config-rows">
             <div class="config-row">
+              <span class="config-label">注入方式：</span>
+              <a-select
+                v-model:value="injectionBackend"
+                style="width: 260px"
+                :options="injectionBackendOptions"
+                @change="saveInjectionBackend"
+              />
+              <a-tooltip
+                placement="bottom"
+                title="WAD 对齐：直接把皮肤写进游戏自己的 WAD，游戏前后自动写入/还原，不用装 LTK Manager；
+LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
+              >
+                <span class="config-hint">?</span>
+              </a-tooltip>
+            </div>
+            <div class="config-row">
               <span class="config-label">皮肤存储路径：</span>
               <span class="config-value">{{ skinPath }}</span>
               <div class="config-actions">
@@ -413,6 +429,7 @@
     f_request_string_get,
     f_selectPathOrFile,
     f_setConfig,
+    f_setInjectionBackend,
     f_setIsUseCommand,
     f_setMultiKillCaptureDebug,
     f_setMultiKillCaptureDelay,
@@ -448,6 +465,7 @@
     logDrawOpen,
     modToolsState,
     isUseCommand,
+    injectionBackend,
   } = useGlobalState();
   const { handleDrawOpen, drawerOpen, loadFilePath } = useFeature();
   const importLeagueSkinsLoading = ref(false);
@@ -733,6 +751,15 @@
       f_loadSkinDataIdName(chuckValue.value);
       logDrawOpen.value = true;
     });
+  };
+  // ===================== 注入方式（wadalign / ltk） =====================
+  const injectionBackendOptions = [
+    { label: 'WAD 对齐（新版，默认）', value: 'wadalign' },
+    { label: 'LTK Manager（旧版）', value: 'ltk' },
+  ];
+  const saveInjectionBackend = async (value: string) => {
+    injectionBackend.value = await f_setInjectionBackend(value);
+    message.success('注入方式已保存，下一次注入生效');
   };
   // ===================== 语言自动修复 =====================
   const localeWatcherState = ref<any>(null);

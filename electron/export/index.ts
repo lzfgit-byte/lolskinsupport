@@ -53,6 +53,8 @@ import {
 } from './skin-check';
 import { toSkinIndex as resolveSkinIndex } from './skin-id';
 import { ltfInjector } from './ltfSession';
+import { getInjectionBackend } from './injection-backend';
+import { wadAlignInjector } from './wadalign-injector';
 import { importLeagueSkinsFromFolder, importLeagueSkinsFromZip } from './league-skins-import';
 import {
   forgetSkinSyncStateUnder,
@@ -72,6 +74,8 @@ export * from '../utils/screenshot-config';
 
 // 皮肤自动同步（IPC 名称要和这里导出的函数名一致）
 export { getSkinSyncState, setSkinSyncSettings, syncSkinsNow, testSkinSyncProxy };
+// 注入后端选型（IPC 名称要和这里导出的函数名一致）
+export { getInjectionBackend, setInjectionBackend } from './injection-backend';
 const idName = {};
 const SKIN_DEFAULT_SUFFIX_CONFIG_KEY = 'SKIN_DEFAULT_SUFFIX';
 const defaultSkinSuffix = 'leagueSkins';
@@ -442,8 +446,26 @@ const injectSkin = async (
   }
   setHeroChoseSkin(heroId, skinId);
   setSkinImage(skinId, skinImage);
-  const applied = await ltfInjector.applySkins([{ archive: skinPath, heroId, skinId }]);
+  // 按设置里选的后端注入：wadalign（新版，默认）/ ltk（旧版）
+  // 新版放不下的包（自带大网格）自动回退 LTK，别让默认后端把皮肤卡死
+  const backend = getInjectionBackend();
+  const payload = [{ archive: skinPath, heroId, skinId }];
+  let applied: { ok: boolean; error?: string; fallbackToLtk?: boolean };
+  if (backend === 'wadalign') {
+    applied = await wadAlignInjector.applySkins(payload);
+    if (!applied.ok && applied.fallbackToLtk) {
+      LogMsgUtil.sendLogMsg(`[注入][wadalign] ${applied.error}`);
+      MessageUtil.warning(applied.error ?? '新版后端放不下这个包，已改用 LTK');
+      applied = await ltfInjector.applySkins(payload);
+    }
+  } else {
+    applied = await ltfInjector.applySkins(payload);
+  }
   if (!applied.ok) {
+    if (applied.error) {
+      LogMsgUtil.sendLogMsg(`[注入] ${applied.error}`);
+      MessageUtil.error(applied.error);
+    }
     return false;
   }
   if (record) {
@@ -519,9 +541,24 @@ export const loadSkins = async () => {
     return;
   }
 
-  // 全部装进 LTK Manager 的库并启用，一次 patcher 覆盖所有英雄
-  const result = await ltfInjector.applySkins(skins);
+  // 全部一起注入：wadalign 合成一份补丁；LTK 则一次 patcher 覆盖所有英雄
+  const backend = getInjectionBackend();
+  let result: { ok: boolean; error?: string; fallbackToLtk?: boolean };
+  if (backend === 'wadalign') {
+    result = await wadAlignInjector.applySkins(skins);
+    if (!result.ok && result.fallbackToLtk) {
+      LogMsgUtil.sendLogMsg(`[注入][wadalign] ${result.error}`);
+      MessageUtil.warning(result.error ?? '新版后端放不下这些包，已改用 LTK');
+      result = await ltfInjector.applySkins(skins);
+    }
+  } else {
+    result = await ltfInjector.applySkins(skins);
+  }
   if (!result.ok) {
+    if (result.error) {
+      LogMsgUtil.sendLogMsg(`[注入] ${result.error}`);
+      MessageUtil.error(result.error);
+    }
     return;
   }
   fs.writeFileSync(overlayPathConfig, JSON.stringify(skins.map((item) => item.skinId)), {
@@ -839,8 +876,8 @@ export const clearAllSkins = async (options?: { disableSync?: boolean }) => {
 };
 
 export const shoutDownModTools = async () => {
-  // 停止注入：停 patcher、撤掉本次导入、把用户的模组开回去
-  await ltfInjector.stop();
+  // 停止注入：两个后端都停（各自幂等），谁在跑就还原谁
+  await Promise.all([ltfInjector.stop(), wadAlignInjector.stop()]);
   MessageUtil.success('已停止注入');
 };
 export const unpackWadFileTo = async (fullWadPath) => {
