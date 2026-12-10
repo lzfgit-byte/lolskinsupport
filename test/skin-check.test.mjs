@@ -27,6 +27,7 @@ const {
   writeSkinCheck,
   readSkinCheck,
   blockedSkinCheck,
+  builtForOtherBackend,
   isStaleSkinCheck,
   SKIN_ARCHIVE_BUILDER,
 } = await import(`file:///${BUNDLE.replace(/\\/g, '/')}`);
@@ -212,6 +213,38 @@ await step('旧版本出的包会被认成「要重新生成」', () => {
   writeSkinCheck(zip, { ...base, builder: SKIN_ARCHIVE_BUILDER });
   assert.equal(isStaleSkinCheck(readSkinCheck(zip)), false, '当前版本生成的包是最新的');
   assert.deepEqual(readSkinCheck(zip), { ...base, builder: SKIN_ARCHIVE_BUILDER });
+  // 按哪个后端生成的：wadalign 生成的包（网格原样复制、没查名字）切回 LTK 要重新生成
+  writeSkinCheck(zip, { ...base, builder: SKIN_ARCHIVE_BUILDER, backend: 'wadalign' });
+  assert.equal(
+    isStaleSkinCheck(readSkinCheck(zip), 'wadalign'),
+    false,
+    '同一个后端：不重新生成'
+  );
+  assert.equal(isStaleSkinCheck(readSkinCheck(zip), 'ltk'), true, '换到 LTK：按旧包重新生成');
+  assert.equal(
+    builtForOtherBackend(readSkinCheck(zip), 'ltk'),
+    true,
+    'wadalign 的包在 LTK 下要拦下'
+  );
+  assert.equal(
+    builtForOtherBackend(readSkinCheck(zip), 'wadalign'),
+    false,
+    '自己后端生成的包放行'
+  );
+  assert.equal(builtForOtherBackend(null, 'ltk'), false, '没检查过的老包放行');
+  // 反过来不用重建：LTK 的包给 wadalign 只是多做了几步（网格重建过而已）
+  writeSkinCheck(zip, { ...base, builder: SKIN_ARCHIVE_BUILDER, backend: 'ltk' });
+  assert.equal(
+    isStaleSkinCheck(readSkinCheck(zip), 'wadalign'),
+    false,
+    'LTK 的包给 wadalign 不用重建'
+  );
+  assert.equal(
+    builtForOtherBackend(readSkinCheck(zip), 'wadalign'),
+    false,
+    'LTK 的包在 wadalign 下放行'
+  );
+  assert.equal(builtForOtherBackend(readSkinCheck(zip), 'ltk'), false, '自己后端生成的包放行');
   fs.rmSync(dir, { recursive: true, force: true });
   return '版本判定正常';
 });

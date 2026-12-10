@@ -45,6 +45,7 @@ import {
   rebaseSkinAnimationLink,
 } from './skin-animation';
 import { checkSkinNames, describeSkinCheck, SKIN_ARCHIVE_BUILDER, writeSkinCheck } from './skin-check';
+import { getInjectionBackend } from './injection-backend';
 import {
   composeEmitters,
   copyResolvedEntries,
@@ -1001,6 +1002,11 @@ const buildSkinDataByFile = async (
   const heroName = getHeroName(fullWadPath);
   const currentExtraPath = Path.join(EXTRACT_BASE_DIR, heroName);
   const currentOutPutBaseDir = Path.join(OUTPUT_BASE_DIR, heroName);
+  // 按当前注入后端决定「要不要为了让包过 LTK 的 skinhack 检查而多做一步」：
+  //  - ltk：网格要重建（字节与游戏自带的不同），生成后还要过名字检查；
+  //  - wadalign：没有 patcher 的网格/名字检查，网格原样复制、名字检查整个跳过。
+  const backend = getInjectionBackend();
+  const skipSkinhack = backend === 'wadalign';
   emptyDir(currentExtraPath);
   emptyDir(currentOutPutBaseDir);
   const nameIdMap = nameIdMap_ || {};
@@ -1218,6 +1224,7 @@ const buildSkinDataByFile = async (
         const rebase = rebaseSkinPy({
           pyPath,
           character: heroNameInLine,
+          skipSkinhack,
           baseChampionSkinName: baseSkin.name,
           skinId,
           baseSkeleton: baseSkin.mesh.skeleton,
@@ -1276,7 +1283,12 @@ const buildSkinDataByFile = async (
       // LTK 的 patcher 只查与 WAD 同名的角色目录里的 skin0.bin，这里跟着查一遍：
       // 名字没换干净（比如状态类事件）包能生成，但一进游戏 overlay 就被关掉。
       // 纯字符串扫描，几毫秒；结果写到 zip 旁边，注入前读它。
-      if (heroNameInLine.toLowerCase() === heroName.toLowerCase() && fs.existsSync(pyPath)) {
+      // wadalign 没有 patcher，也没有这道检查：整个跳过（checkProblems 保持空）。
+      if (
+        !skipSkinhack &&
+        heroNameInLine.toLowerCase() === heroName.toLowerCase() &&
+        fs.existsSync(pyPath)
+      ) {
         checkChampion = heroName;
         checkProblems = checkSkinNames({
           text: fs.readFileSync(pyPath, 'utf-8'),
@@ -1350,6 +1362,8 @@ const buildSkinDataByFile = async (
       checkedAt: new Date().toISOString(),
       problems: checkProblems,
       builder: SKIN_ARCHIVE_BUILDER,
+      // 记下生成时用的后端：wadalign 的包（网格原样复制、没过名字检查）切回 LTK 时要重建
+      backend,
     });
     onProgress?.(
       100,

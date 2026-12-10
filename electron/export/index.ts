@@ -46,6 +46,7 @@ import {
 import { getToolsEnvStatus } from './tools-env';
 import {
   blockedSkinCheck,
+  builtForOtherBackend,
   describeSkinCheck,
   isStaleSkinCheck,
   readSkinCheck,
@@ -157,12 +158,17 @@ export const autoBuildSkin = async (
   if (!force && existsSync(skinPath)) {
     // 上次生成没通过 LTK 检查（可能是旧版本留下的包）：重新生成一次
     const check = readSkinCheck(skinPath);
+    const backend = getInjectionBackend();
     if (isEmptySkinArchive(skinPath)) {
       LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 是空包（只有几百字节），重新生成`);
-    } else if (isStaleSkinCheck(check)) {
-      // 旧版本出的包（比如还没有皮肤自己的动画图）：按需重新生成一次
-      LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 是旧版本生成的包，重新生成`);
+    } else if (isStaleSkinCheck(check, backend)) {
+      // 旧版本出的包（比如还没有皮肤自己的动画图）或按另一个后端生成的包：按需重新生成一次
+      LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 是旧版本/其它后端生成的包，重新生成`);
     } else if (!check || check.ok) {
+      return { ok: true, existed: true, path: skinPath };
+    } else if (backend === 'wadalign') {
+      // 名字检查只对 LTK 的 patcher 有意义：wadalign 下包没过检查也照样能用，不重生成
+      LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 没过 LTK 名字检查（wadalign 不需要），直接复用`);
       return { ok: true, existed: true, path: skinPath };
     } else {
       LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 上次没过 LTK 检查，重新生成`);
@@ -381,8 +387,19 @@ export const checkHasSkins = (heroId: string, skinId: string) => {
     // 空包当作「没有」：否则界面上会以为已经有包，跳过重新生成，最后注入时才失败
     return false;
   }
-  // 旧版本出的包（缺动画图等）也当作「没有」，让界面自动重新生成一次
-  return !isStaleSkinCheck(readSkinCheck(skinPath));
+  const backend = getInjectionBackend();
+  // 旧版本出的包（缺动画图等）、或按另一个后端生成的包，也当作「没有」，让界面自动重新生成
+  if (isStaleSkinCheck(readSkinCheck(skinPath), backend)) {
+    return false;
+  }
+  // LTK 的名字检查只对 patcher 有意义：wadalign 下没过检查的包照样能用，不必重生成
+  if (backend !== 'wadalign') {
+    const check = readSkinCheck(skinPath);
+    if (check && !check.ok) {
+      return false;
+    }
+  }
+  return true;
 };
 /** 已启用皮肤的账本：overlays/<heroId>_<skinId> 目录，「皮肤使用中」页面按它列皮肤 */
 const markAppliedSkin = (heroId: string, skinId: string) => {
@@ -431,24 +448,38 @@ const injectSkin = async (
     showToast(`--${heroId}_${skinId}-- 是空包，请重新生成`);
     return false;
   }
-  // 生成时做过一次 LTK 名字检查：不通过就别注入 —— patcher 一进游戏就会把整个
-  // overlay 关掉（`Integrity scan rejected ... c0000229`），用户只看到「没挂载成功」
-  const blocked = blockedSkinCheck(skinPath);
-  if (blocked) {
-    const detail = describeSkinCheck(blocked);
-    LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 没过 LTK 名字检查：${detail}`);
-    MessageUtil.error(
-      `皮肤 ${heroId}_${skinId} 会被 LTK 判 skinhack（${detail}），已停止加载。` +
-        `请换一个皮肤，或重新生成这个皮肤`
-    );
-    showToast(`该皮肤会被判 skinhack，已停止加载`);
-    return false;
-  }
-  setHeroChoseSkin(heroId, skinId);
-  setSkinImage(skinId, skinImage);
   // 按设置里选的后端注入：wadalign（新版，默认）/ ltk（旧版）
   // 新版放不下的包（自带大网格）自动回退 LTK，别让默认后端把皮肤卡死
   const backend = getInjectionBackend();
+  // 生成时做过一次 LTK 名字检查：不通过就别注入 —— patcher 一进游戏就会把整个
+  // overlay 关掉（`Integrity scan rejected ... c0000229`），用户只看到「没挂载成功」。
+  // wadalign 没有 patcher，也没有这道检查，直接跳过。
+  if (backend !== 'wadalign') {
+    // 按「WAD 对齐」模式生成的包（网格原样复制、没查过名字）在 LTK 下会被判 skinhack：
+    // 直接拦下来让用户重新生成，别等进游戏才「没挂载成功」
+    if (builtForOtherBackend(readSkinCheck(skinPath), backend)) {
+      LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 是按 WAD 对齐模式生成的包，LTK 需要重新生成`);
+      MessageUtil.error(
+        `皮肤 ${heroId}_${skinId} 是按「WAD 对齐」模式生成的包，LTK 用不了；` +
+          `请重新生成这个皮肤，或把注入方式切回 WAD 对齐`
+      );
+      showToast('这个包需要重新生成（或切回 WAD 对齐）');
+      return false;
+    }
+    const blocked = blockedSkinCheck(skinPath);
+    if (blocked) {
+      const detail = describeSkinCheck(blocked);
+      LogMsgUtil.sendLogMsg(`[检查] ${skinPath} 没过 LTK 名字检查：${detail}`);
+      MessageUtil.error(
+        `皮肤 ${heroId}_${skinId} 会被 LTK 判 skinhack（${detail}），已停止加载。` +
+          `请换一个皮肤，或重新生成这个皮肤`
+      );
+      showToast(`该皮肤会被判 skinhack，已停止加载`);
+      return false;
+    }
+  }
+  setHeroChoseSkin(heroId, skinId);
+  setSkinImage(skinId, skinImage);
   const payload = [{ archive: skinPath, heroId, skinId }];
   let applied: { ok: boolean; error?: string; fallbackToLtk?: boolean };
   if (backend === 'wadalign') {
@@ -488,6 +519,7 @@ export const mkOverlay = async (heroId: string, skinId: string, skinImage: strin
 
 export const loadSkins = async () => {
   const overlayPathConfig = getOverlayConfigPath();
+  const backend = getInjectionBackend();
   const applied = listAppliedSkins();
   if (applied.length === 0) {
     MessageUtil.error('没有皮肤');
@@ -512,13 +544,21 @@ export const loadSkins = async () => {
       continue;
     }
     // 旧版本出的包（比如没有动画图）：还能用，但提示一下重新生成
-    if (isStaleSkinCheck(readSkinCheck(archive))) {
+    if (isStaleSkinCheck(readSkinCheck(archive), backend)) {
       stale++;
     }
-    const check = blockedSkinCheck(archive);
-    if (check) {
-      blocked++;
-      continue;
+    // LTK 的 skinhack 名字检查只在 ltk 后端有意义（wadalign 直接写 WAD，不检查）
+    if (backend !== 'wadalign') {
+      if (builtForOtherBackend(readSkinCheck(archive), backend)) {
+        // 按 WAD 对齐模式生成的包：LTK 用不了，跳过并让用户重新生成
+        blocked++;
+        continue;
+      }
+      const check = blockedSkinCheck(archive);
+      if (check) {
+        blocked++;
+        continue;
+      }
     }
     skins.push({ archive, heroId, skinId });
   }
@@ -534,7 +574,9 @@ export const loadSkins = async () => {
     );
   }
   if (blocked > 0) {
-    MessageUtil.warning(`有 ${blocked} 个皮肤没过 LTK 检查（会被判 skinhack），已跳过`);
+    MessageUtil.warning(
+      `有 ${blocked} 个皮肤不能用于 LTK（没过名字检查，或是按 WAD 对齐模式生成的），已跳过；重新生成即可`
+    );
   }
   if (skins.length === 0) {
     MessageUtil.error('没有可注入的皮肤文件');
@@ -542,7 +584,6 @@ export const loadSkins = async () => {
   }
 
   // 全部一起注入：wadalign 合成一份补丁；LTK 则一次 patcher 覆盖所有英雄
-  const backend = getInjectionBackend();
   let result: { ok: boolean; error?: string; fallbackToLtk?: boolean };
   if (backend === 'wadalign') {
     result = await wadAlignInjector.applySkins(skins);

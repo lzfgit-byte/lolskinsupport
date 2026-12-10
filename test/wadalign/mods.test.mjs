@@ -95,9 +95,18 @@ const shape = (wads) => {
 
 let ok = 0;
 let bad = 0;
+let skipped = 0;
 const rows = [];
 for (const pkg of ref.packages) {
   if (FILTER && !pkg.name.toLowerCase().includes(FILTER.toLowerCase())) continue;
+  // 参考结果可能是几天前跑出来的：用户删过/换过皮肤库时，包已经不在原路径了。
+  // 这种情况没法对拍，记成 SKIP，不算失败（否则换个皮肤库就满屏 FAIL）。
+  if (!fs.existsSync(pkg.path)) {
+    skipped++;
+    rows.push({ name: pkg.name, status: 'SKIP', wads: 0, slots: 0, ms: 0, problems: ['package is no longer in the skin library'] });
+    console.log(`SKIP ${pkg.name}: not in the skin library (${pkg.path})`);
+    continue;
+  }
   const started = Date.now();
   let patch = null;
   let failure = null;
@@ -179,53 +188,60 @@ for (const row of rows) {
   );
 }
 console.log('');
-console.log(`${ok} package(s) identical, ${bad} differ (out of ${rows.length})`);
+console.log(`${ok} package(s) identical, ${bad} differ, ${skipped} skipped (out of ${rows.length})`);
 
 // ---- 边界行为：GameData 与 .modpkg（本项目没有，第三方包可能有） ----
+// 只拿还在皮肤库里的包做（参考结果里的包可能已经被删了）。
+const present = ref.packages.filter((p) => fs.existsSync(p.path));
 const notes = [];
 try {
-  const AdmZip = (await import('adm-zip')).default;
-  /** 加一个 GameData 声明的副本 */
-  const withGameData = (source) => {
-    const out = path.join(TMP, `with-gamedata-${path.basename(source)}`);
-    const zip = new AdmZip(source);
-    zip.addFile('META/game_data/base/game_data.yaml', Buffer.from('Entries: []\n', 'utf8'));
-    zip.writeZip(out);
-    return out;
-  };
-  // 1) 走通用 mod 规则的包（78_7.zip 皮肤规则放不下）+ GameData：明确报错并整包不放
-  const modPkg = ref.packages.find((p) => p.name === '78_7.zip') ?? ref.packages[0];
-  const modGd = withGameData(modPkg.path);
-  const gdDetected = hasGameData(modGd) === true;
-  const control = buildPatch([modPkg.path], FINAL, 11, { mods: createModsAdapter() });
-  const withGd = buildPatch([modGd], FINAL, 11, { mods: createModsAdapter() });
-  notes.push([
-    'GameData (mod path)',
-    gdDetected && control !== null && withGd === null,
-    `detected=${gdDetected} control placed=${control !== null} with-GameData placed=${withGd !== null} (整包 left out，不静默丢编辑)`,
-  ]);
-  // 2) 走皮肤规则的包（3_4.zip）+ GameData：build.ts 的 placeSkin 不调 apply_gamedata，
-  //    所以会被「照常放下、编辑被忽略」——这是 build.ts 的已知缺口，这里只记录不判失败
-  const skinPkg = ref.packages.find((p) => p.name === '3_4.zip');
-  if (skinPkg) {
-    const skinGd = withGameData(skinPkg.path);
-    const placed = buildPatch([skinGd], FINAL, 11, { mods: createModsAdapter() });
-    // build.ts 的 add() 现在会通过 ModsAdapter.hasGameData 拦住它：整包 left out，不静默丢编辑
-    console.log(
-      `OK   skin path + GameData (3_4.zip): detected=${hasGameData(skinGd)} placed=${placed !== null}（应为 false）`
-    );
-    assert.equal(placed, null, 'skin path + GameData 必须整包 left out');
+  if (present.length === 0) {
+    notes.push(['edge cases', true, 'skipped: none of the reference packages is in the skin library']);
+  } else {
+    const AdmZip = (await import('adm-zip')).default;
+    /** 加一个 GameData 声明的副本 */
+    const withGameData = (source) => {
+      const out = path.join(TMP, `with-gamedata-${path.basename(source)}`);
+      const zip = new AdmZip(source);
+      zip.addFile('META/game_data/base/game_data.yaml', Buffer.from('Entries: []\n', 'utf8'));
+      zip.writeZip(out);
+      return out;
+    };
+    // 1) 走通用 mod 规则的包（78_7.zip 皮肤规则放不下）+ GameData：
+    //    按照 2026-12-10 的范围，GameData 不再整包拒绝 —— 文件照摆，YAML 编辑忽略
+    const modPkg = present.find((p) => p.name === '78_7.zip') ?? present[0];
+    const modGd = withGameData(modPkg.path);
+    const gdDetected = hasGameData(modGd) === true;
+    const control = buildPatch([modPkg.path], FINAL, 11, { mods: createModsAdapter() });
+    const withGd = buildPatch([modGd], FINAL, 11, { mods: createModsAdapter() });
+    notes.push([
+      'GameData (mod path)',
+      gdDetected && control !== null && withGd !== null,
+      `detected=${gdDetected} control placed=${control !== null} with-GameData placed=${withGd !== null}（文件照摆，YAML 编辑不应用）`,
+    ]);
+    // 2) 走皮肤规则的包（3_4.zip）+ GameData：同样只警告、文件照摆
+    const skinPkg = present.find((p) => p.name === '3_4.zip');
+    if (skinPkg) {
+      const skinGd = withGameData(skinPkg.path);
+      const placed = buildPatch([skinGd], FINAL, 11, { mods: createModsAdapter() });
+      console.log(
+        `OK   skin path + GameData (3_4.zip): detected=${hasGameData(skinGd)} placed=${placed !== null}（应为 true：文件照摆）`
+      );
+      assert.ok(placed !== null, 'skin path + GameData 也要照摆文件');
+    } else {
+      notes.push(['skin path + GameData', true, 'skipped: 3_4.zip is not in the skin library']);
+    }
+    // 3) .modpkg：read_mod_files 抛明确错误
+    const mpPath = path.join(TMP, 'not-a-zip.modpkg');
+    fs.copyFileSync(modPkg.path, mpPath);
+    let modpkgError = null;
+    try {
+      readModFiles(mpPath);
+    } catch (error) {
+      modpkgError = `${error?.constructor?.name}: ${error?.message}`;
+    }
+    notes.push(['.modpkg', modpkgError !== null && /modpkg/i.test(modpkgError), String(modpkgError)]);
   }
-  // 3) .modpkg：read_mod_files 抛明确错误
-  const mpPath = path.join(TMP, 'not-a-zip.modpkg');
-  fs.copyFileSync(modPkg.path, mpPath);
-  let modpkgError = null;
-  try {
-    readModFiles(mpPath);
-  } catch (error) {
-    modpkgError = `${error?.constructor?.name}: ${error?.message}`;
-  }
-  notes.push(['.modpkg', modpkgError !== null && /modpkg/i.test(modpkgError), String(modpkgError)]);
 } catch (error) {
   notes.push(['edge cases', false, String(error?.message ?? error)]);
 }

@@ -1,3 +1,7 @@
+// 打包时全局 Buffer 可能被别的依赖换成 polyfill（feross/buffer），和 zlib/adm-zip 的原生
+// Buffer 混用会在 .equals() 处抛「Argument must be a Buffer」：这里固定用 Node 原生的。
+import { Buffer } from 'node:buffer';
+
 /**
  * League of Legends PROP（属性 bin）v3 容器的最小读写实现。
  *

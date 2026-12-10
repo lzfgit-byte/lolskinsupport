@@ -24,14 +24,17 @@
  *  - `.modpkg`（is_modpkg / _read_modpkg_files，181-200）：`read_mod_files` 遇到
  *    `.modpkg` 直接抛 FitError，说明不支持（本项目的包都是 zip）。
  *  - `package_maps`(307)：只被 plans/选择界面用，本项目没人调。
- *  - `apply_gamedata`(1388) 的 YAML 编辑（gamedata.py）：检测到包里有 GameData 就
- *    抛 UnsupportedGameData；没有声明时原样返回 `files`（本项目的包都没有）。
+ *  - `apply_gamedata`(1388) 的 YAML 编辑（gamedata.py）：只检测声明并记警告，
+ *    YAML 编辑不应用、文件原样返回（用户 2026-12-10 要求不再整包拒绝）。
  *  - `_borrowed_from_game`(1184) 依赖 objindex 的 GameIndex（本项目没移植）：
  *    改为直接扫「其它英雄」的 WAD（`finalDir` 下 champions 文件夹里的），按路径
  *    顺序找第一个有该路径哈希的 WAD（`find_files` 的语义）。
  *  - plans（放置缓存）、GameIndex/GameReader、`.ptch` 覆盖文件：不影响放置决策。
  */
 
+// 打包时全局 Buffer 可能被别的依赖换成 polyfill（feross/buffer），和 zlib/adm-zip 的原生
+// Buffer 混用会在 .equals() 处抛「Argument must be a Buffer」：这里固定用 Node 原生的。
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -907,6 +910,7 @@ const compareHostOrder = (a: [number, number], b: [number, number]): number => a
 export class DeferredMisfit extends FitError {}
 
 /** GameData 的 YAML 编辑（gamedata.py）没有移植：检测到就抛这个 */
+/** 旧版：GameData 不允许应用时抛这个。现在只记警告，保留导出是为了兼容旧调用方 */
 export class UnsupportedGameData extends FitError {}
 
 /** Python 里被 `except ValueError` 吞掉的异常：FitError 与 PropError（PropError 是它的子类） */
@@ -1738,14 +1742,15 @@ export class ModPlacer {
 
   /**
    * *files*，加上包的 GameData 编辑过的 BIN（它有副本就用它的，否则用游戏的）。
-   * 本项目不解析 YAML：包里有 GameData 就抛 UnsupportedGameData。
+   * 本项目不解析 YAML（gamedata.py 没移植），所以 GameData 编辑**不应用**：
+   * 记一条警告、把文件原样返回，让包的其他内容照常生效（用户 2026-12-10 要求）。
    * 对应 mods.py:1388。
    */
   applyGamedata(packagePath: string, files: ModFile[], which: string = 'all'): ModFile[] {
     void which;
     if (hasGameData(packagePath)) {
-      throw new UnsupportedGameData(
-        `${this.label}: its GameData cannot be applied (YAML GameData edits are not supported)`
+      buildLog.warn(
+        `${this.label}: its GameData edits are ignored (YAML GameData edits are not supported)`
       );
     }
     return files;

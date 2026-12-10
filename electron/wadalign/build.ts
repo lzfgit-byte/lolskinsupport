@@ -20,6 +20,9 @@
  *    本项目皮肤包没有 GameData，且 `plans`/`index_dir` 传 null，行为等价。
  */
 
+// 打包时全局 Buffer 可能被别的依赖换成 polyfill（feross/buffer），和 zlib/adm-zip 的原生
+// Buffer 混用会在 .equals() 处抛「Argument must be a Buffer」：这里固定用 Node 原生的。
+import { Buffer } from 'node:buffer';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -935,17 +938,15 @@ export class PatchBuilder {
         if (error instanceof NotASkin) skin = null;
         else throw error;
       }
-      // 本项目只注入皮肤包：地图/字体/播报/界面这些 mod 不处理（用户 2026-12-10 确认范围）
-      if (skin === null) {
-        throw new FitError(`${path.basename(packagePath)}: not a skin package (this backend only injects skins)`);
-      }
+      // 没有英雄 skin0.bin 的包（地图/地形、字体、播报、界面……）不再直接拒绝：
+      // 通用 mod 规则（mods.ts）能按路径哈希把它们摆进游戏 WAD（用户 2026-12-10 要求）。
       let placed: Placement | null = null;
-      {
-        // 有 GameData 的包：只做皮肤，GameData 编辑不处理。必须整包报错，
-        // 不能「放下皮肤、悄悄丢掉它的编辑」（Rose 会读声明并应用）
+      if (skin !== null) {
+        // 有 GameData 的包：YAML 编辑没移植，但包里的文件照摆，只是那些编辑不生效
+        // （以前整包拒绝，连改地形的皮肤都进不来；用户 2026-12-10 要求去掉这道拦截）
         if (this.mods?.hasGameData?.(packagePath)) {
-          throw new FitError(
-            `${path.basename(packagePath)}: its GameData cannot be applied (only plain skin packages are supported)`
+          buildLog.warn(
+            `${path.basename(packagePath)}: its GameData edits are ignored (only its files are applied)`
           );
         }
         try {
@@ -955,6 +956,8 @@ export class PatchBuilder {
           // 皮肤规则的槽位放不下（自带大网格/贴图的包）：用通用 mod 规则把「皮肤的文件」放进去
           buildLog.info(`${path.basename(packagePath)}: not a skin the skin rules place (${(error as Error).message}): placed as a mod`);
         }
+      } else {
+        buildLog.info(`${path.basename(packagePath)}: not a champion skin package: placed as a mod`);
       }
       if (placed === null) {
         if (this.mods === null) return false;

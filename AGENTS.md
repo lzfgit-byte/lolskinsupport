@@ -187,10 +187,17 @@
      路径/哈希改指过去；BIN 太大就切几份、用 stub 链接。**其余 12 个包走这条。**
      对拍结果：**13/13 包与 Python 完全一致**（WAD 名/大小/toc sha256、每个槽的
      `(off,csz)`、解压后字节的 sha256，共 334 个槽）。
-- **范围：只注入皮肤包**（用户 2026-12-10 明确）。地图、字体、播报、界面这些自定义 mod
-  不在范围内，`build.ts` 的 `add()` 遇到非皮肤包会直接报错；`.modpkg` 也明确报错。
-- **GameData 不支持**：带 `META/game_data/*.yaml` 或 `info.json` 的 `Layers[].GameData` 的包
-  整包 left out（皮肤路径和 mod 路径都一样），绝不「放下皮肤、悄悄丢掉编辑」。
+- **范围：皮肤包 + 通用 mod**（用户 2026-12-10 二次确认）。以前只接受皮肤包、其它直接报错；
+  现在没有英雄 `skin0.bin` 的包（地图/地形、字体、播报、界面…）交给 `mods.ts` 的通用规则
+  按路径哈希摆放（`add()` 里 `skin === null` 直接走 `mods.place`）。`.modpkg` 仍然明确报错。
+- **GameData 的 YAML 编辑不应用**：检测到只记一条警告，包的**文件照摆**（以前整包拒绝，
+  连改地形皮肤的包都进不来）；要真正应用那些编辑得移植 `gamedata.py`。
+- **LTK 的 skinhack 检查/网格重建只在 ltk 后端做**（用户 2026-12-10 要求）：
+  `injectSkin` / `loadSkins` / `checkHasSkins` / `autoBuildSkin` 在 wadalign 下不看
+  `.check.json` 的 `ok`（没过名字检查的包照样能用、也不触发重新生成）；生成包时
+  `skin-rebase.ts` 的网格**原样复制**（不再做 null_bone / 多顶点重建），
+  `load-skin-data.ts` 也跳过 `checkSkinNames` 扫描。`.check.json` 记下 `backend`：
+  wadalign 生成的包切回 LTK 时按「旧包」重新生成，注入前也会被 `builtForOtherBackend` 拦下。
 - **放置缓存/对象索引（`plans.py`、`objindex.py`）没移植**：只影响速度，不影响结果。
 - **地图 ID**：注入发生在选人界面，那时还不知道地图。注入器按 `[11, 12, null]` 的阶梯
   构建（召唤峡谷 → 嚎哭深渊 → 不知道地图）。地图 ID 只影响「借哪张地图的
@@ -200,8 +207,20 @@
   对拍比的是解压后的字节，不是槽字节。新包在槽预算临界处选槽可能与 Rose 分叉。
 
 - 测试：`npm run wadalign:test`（xxh3 / xxh3-align / propbin / bintree / textures /
-  patch-store / mods 的 13 包对拍 / 真实包端到端）。对拍基准是 Rose 的 Python 实现：
-  `%TEMP%\rose-160` + `%TEMP%\rose-ref` 虚拟环境；13 个真实包与 Python **逐槽一致**。
+  patch-store / mods 对拍 / 真实包端到端）。对拍基准是 Rose 的 Python 实现：
+  `%TEMP%\rose-160` + `%TEMP%\rose-ref` 虚拟环境；
+  - 2026-12-10（游戏更新前）13 个真实包 **逐槽一致（334 个槽）**，留档
+    `%TEMP%\wadalign-mods-check\ref-13pkgs-2026-12-10.json`；
+  - 同日 21:45 游戏更新后旧基准作废，用当前库 5 个包重新生成：
+    **5/5 一致（122 个槽）**，即现在的默认 `ref.json`。
+  - 皮肤库里找不到的包记 `SKIP`（不误报失败）；端到端拿库里的包跑；
+    换库/游戏更新后重新生成基准用 `ref_place.py`（支持 `REF_OUT` 指定输出）。
+- 机制细节（原理、字节布局、放置规则、排错）：[docs/WADALIGN.md](docs/WADALIGN.md)。
+- **Buffer 必须用原生的**：主进程打包后，某个依赖会执行
+  `global.Buffer = require("buffer/").Buffer`（polyfill），和 zlib / adm-zip 返回的原生 Buffer
+  混用会在 `.equals()` 处抛 `Argument must be a Buffer`（59_5.zip 上踩过）。
+  所以 `electron/wadalign/*` 与 `utils/wad-hash.ts` 都显式 `import { Buffer } from 'node:buffer'`；
+  回归测试是 `test/wadalign/native-buffer.test.mjs`（把全局 Buffer 换成 polyfill 再验原型）。
 - 安全：`PatchStore` 只在游戏 `DATA/FINAL` 的 WAD 数据区写、头目录不动；
   **任何测试都不许往游戏目录或用户数据目录写**，只在 `%TEMP%` 的副本上做。
 

@@ -90,6 +90,11 @@ export interface RebaseSkinPyOptions {
   assets?: Map<string, Buffer>;
   /** 这个皮肤的打包目录（wad-make 的输入） */
   outputRoot: string;
+  /**
+   * wadalign 不需要骗过 LTK 的网格比较：网格**原样复制**，不做 null_bone / 多顶点重建。
+   * 重建只是让文件字节和游戏自带的 base 网格不同（LTK 才比较），模型/动画本来就一样。
+   */
+  skipSkinhack?: boolean;
   log?: (message: string) => void;
 }
 
@@ -607,14 +612,19 @@ export const rebaseSkinPy = (options: RebaseSkinPyOptions): RebaseResult | null 
       return null;
     }
     let prepared: { data: Buffer; added: MeshRebuildKind | 'unchanged' };
-    try {
-      prepared = prepareMeshFile(data);
-    } catch (error) {
-      // 不是认识的 SKN/SKL：原样拷过去（base 身份对上了，但 LTK 的网格检查可能还过不去）
-      log(
-        `[base-skin] ${source} 不是能重建的网格（${(error as Error).message}），原样复制`
-      );
+    if (options.skipSkinhack) {
+      // wadalign：没有 patcher 的网格检查，原样复制就够了（和重建后的模型/动画完全一样）
       prepared = { data, added: 'unchanged' };
+    } else {
+      try {
+        prepared = prepareMeshFile(data);
+      } catch (error) {
+        // 不是认识的 SKN/SKL：原样拷过去（base 身份对上了，但 LTK 的网格检查可能还过不去）
+        log(
+          `[base-skin] ${source} 不是能重建的网格（${(error as Error).message}），原样复制`
+        );
+        prepared = { data, added: 'unchanged' };
+      }
     }
     const target = path.join(options.outputRoot, targetRelative);
     fs.mkdirSync(path.dirname(target), { recursive: true });

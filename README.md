@@ -1,10 +1,12 @@
 # lolskinsupport
 
-英雄联盟换肤工具（Electron + Vue）。选皮肤 → 通过 **LTK Manager** 把皮肤应用到游戏里；
-支持 LeagueSkins 整包导入、按英雄挑选皮肤、一键启动游戏。
+英雄联盟换肤工具（Electron + Vue）。选皮肤 → 应用到游戏里，两种注入方式：
+**WAD 对齐**（新版，默认：直接把皮肤写进游戏自己的 WAD，不需要装任何外部工具）
+或 **LTK Manager**（旧版，走 LTK 的 patcher）。支持 LeagueSkins 整包导入、按英雄挑选皮肤、一键启动游戏。
 
 - 使用准备：本文下面的第一章
-- 工作原理与排障：[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
+- 两种注入方式的区别与实现：[docs/WADALIGN.md](docs/WADALIGN.md)
+- 旧版（LTK）流程的工作原理与排障：[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)
 
 ---
 

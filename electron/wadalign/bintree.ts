@@ -1,3 +1,7 @@
+// 打包时全局 Buffer 可能被别的依赖换成 polyfill（feross/buffer），和 zlib/adm-zip 的原生
+// Buffer 混用会在 .equals() 处抛「Argument must be a Buffer」：这里固定用 Node 原生的。
+import { Buffer } from 'node:buffer';
+
 /**
  * PROP 对象 blob 的类型化树解码 / 编码。
  *

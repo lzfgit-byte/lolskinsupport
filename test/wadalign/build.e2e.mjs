@@ -13,20 +13,66 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 
 const ROOT = 'D:/projects/lolskinsupport';
-const BUNDLE = path.join(ROOT, 'test', '.tmp', 'wadalign', 'build.mjs');
+const OUT = path.join(ROOT, 'test', '.tmp', 'wadalign');
+const ESBUILD = path.join(ROOT, 'node_modules', 'esbuild', 'bin', 'esbuild');
 const GAME = 'E:/Program Files (x86)/Riot Games/League of Legends/Game';
 const FINAL = path.join(GAME, 'DATA', 'FINAL');
 const PY = path.join(os.tmpdir(), 'rose-ref', 'Scripts', 'python.exe');
 const ROSE = path.join(os.tmpdir(), 'rose-160');
-const PKG = process.argv[2] || 'C:/Users/18074/AppData/Local/lol-skin-ll/skins/wad_skins/3/3_4.zip';
+const SKINS = path.join(os.homedir(), 'AppData', 'Local', 'lol-skin-ll', 'skins', 'wad_skins');
+/**
+ * 默认用 3_4.zip（Galio，皮肤规则能直接放下）；皮肤库里没有它就退而取第一个 zip，
+ * 一个都没有就 SKIP —— 端到端校验依赖本地皮肤库，不能因为换了库就报失败。
+ */
+const pickDefault = () => {
+  const galio = path.join(SKINS, '3', '3_4.zip');
+  if (fs.existsSync(galio)) return galio;
+  const stack = [SKINS];
+  while (stack.length > 0) {
+    const dir = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) stack.push(full);
+      else if (e.name.toLowerCase().endsWith('.zip')) return full;
+    }
+  }
+  return null;
+};
+const PKG = process.argv[2] || pickDefault();
+if (PKG === null || !fs.existsSync(PKG)) {
+  console.log(`SKIP: 皮肤库里没有可用的包（${PKG ?? SKINS}），跳过端到端校验`);
+  process.exit(0);
+}
 
-if (!fs.existsSync(BUNDLE)) throw new Error(`缺少 ${BUNDLE}`);
-const { buildPatch, readPackage } = await import(`file:///${BUNDLE.replace(/\\/g, '/')}`);
-const { createModsAdapter } = await import(
-  `file:///${path.join(ROOT, 'test', '.tmp', 'wadalign', 'mods.mjs').replace(/\\/g, '/')}`
+if (!fs.existsSync(ESBUILD)) throw new Error(`缺少 ${ESBUILD}`);
+// build.ts 与 mods.ts 必须打进**同一个** bundle：两份 build.ts 会让 `instanceof FitError`
+// 失效，通用 mod 规则里「换下一个槽再试」的分支就永远不会走到。
+const ENTRY = path.join(OUT, 'e2e-entry.ts');
+fs.writeFileSync(
+  ENTRY,
+  [
+    `export { buildPatch, readPackage } from '../../../electron/wadalign/build';`,
+    `export { createModsAdapter } from '../../../electron/wadalign/mods';`,
+    `export { xx3, decompress } from '../../../electron/wadalign/wad';`,
+    '',
+  ].join('\n'),
+  'utf8'
 );
-const { xx3 } = await import(`file:///${path.join(ROOT, 'test', '.tmp', 'wadalign', 'wad.mjs').replace(/\\/g, '/')}`);
-const { decompress } = await import(`file:///${path.join(ROOT, 'test', '.tmp', 'wadalign', 'wad.mjs').replace(/\\/g, '/')}`);
+const E2E_BUNDLE = path.join(OUT, 'e2e-all.mjs');
+execFileSync(
+  process.execPath,
+  [ESBUILD, ENTRY, '--bundle', '--platform=node', '--format=esm', '--packages=external', `--outfile=${E2E_BUNDLE}`],
+  { cwd: ROOT, encoding: 'utf8' }
+);
+const { buildPatch, readPackage, createModsAdapter, xx3, decompress } = await import(
+  `file:///${E2E_BUNDLE.replace(/\\/g, '/')}`
+);
 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 

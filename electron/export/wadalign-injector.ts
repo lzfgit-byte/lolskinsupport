@@ -10,9 +10,9 @@
  *  - 程序崩溃/被杀后，下次启动 `recoverAtStartup()` 会把槽还回去（记录在
  *    `%LOCALAPPDATA%\lol-skin-ll\wadalign\`）。
  *
- * 已知限制（见 AGENTS.md）：皮肤规则只接受「网格能塞回自己槽位」的包；
- * 自带大网格的包需要通用 mod 规则（`mods.py`），本文件暂不处理，
- * 会返回明确的失败原因，由调用方决定是否回退到 LTK 后端。
+ * 放置用的是 Rose 的两条规则（`build.ts` 皮肤规则 + `mods.ts` 通用规则）：
+ * 皮肤包先按皮肤规则摆，摆不下或根本不是皮肤包（地图/地形、字体、播报…）就按通用规则摆。
+ * 只有「一个文件都摆不进去」时才返回 `fallbackToLtk`，由调用方决定是否回退到 LTK 后端。
  */
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -129,7 +129,7 @@ export class WadAlignInjector {
         return {
           ok: false,
           fallbackToLtk: true,
-          error: '这些皮肤包都放不进游戏 WAD（只支持普通皮肤包；带 GameData 的包请用 LTK 后端），已改用 LTK',
+          error: '这些包都放不进游戏 WAD（原因见日志里的 left out 行），已改用 LTK',
         };
       }
       this.store.apply(patch, { lockTimeoutMs: 5000 });

@@ -73,6 +73,12 @@ export interface SkinCheckResult {
   problems: SkinCheckProblem[];
   /** 生成这个包的构建版本（`SKIN_ARCHIVE_BUILDER`）；老包没有这个字段 */
   builder?: number;
+  /**
+   * 生成这个包时选的注入后端。
+   * wadalign 下不跑 skinhack 检查、网格也不做「重建」（原样复制），所以这种包
+   * 不能直接给 LTK 用：切回 LTK 时按「旧包」重新生成一次。
+   */
+  backend?: 'wadalign' | 'ltk';
 }
 
 /** base 皮肤的身份：改名用的名字 + 音频段（事件白名单从这里面取） */
@@ -199,6 +205,7 @@ export const readSkinCheck = (zipPath: string): SkinCheckResult | null => {
         .filter((item: any) => item && typeof item.value === 'string')
         .map((item: any) => ({ kind: item.kind, value: item.value })),
       ...(Number.isFinite(raw.builder) ? { builder: Number(raw.builder) } : {}),
+      ...(raw.backend === 'wadalign' || raw.backend === 'ltk' ? { backend: raw.backend } : {}),
     };
   } catch {
     return null;
@@ -209,15 +216,39 @@ export const readSkinCheck = (zipPath: string): SkinCheckResult | null => {
  * 这个包是旧版本构建的（内容格式变了，需要重新生成）。
  *
  * 没有 `.check.json`（不是我们生成的包，比如手动拖进来的）返回 false —— 不去动它。
+ *
+ * 传了 `backend` 时还看「包是按哪个后端生成的」：wadalign 下网格是原样复制、也不做名字
+ * 检查，这种包切回 LTK 会被 patcher 拒，要重新生成。反过来（LTK 的包给 wadalign）
+ * 只是多做了几步，照常能用，不值得为它重建。
  */
-export const isStaleSkinCheck = (check: SkinCheckResult | null): boolean =>
-  !!check && check.builder !== SKIN_ARCHIVE_BUILDER;
+export const isStaleSkinCheck = (
+  check: SkinCheckResult | null,
+  backend?: 'wadalign' | 'ltk'
+): boolean => {
+  if (!check) {
+    return false;
+  }
+  if (check.builder !== SKIN_ARCHIVE_BUILDER) {
+    return true;
+  }
+  return check.backend === 'wadalign' && backend === 'ltk';
+};
 
 /** 注入前用：这个包是不是「检查没通过、不许加载」；没检查过（老包）返回 null 放行 */
 export const blockedSkinCheck = (zipPath: string): SkinCheckResult | null => {
   const check = readSkinCheck(zipPath);
   return check && !check.ok ? check : null;
 };
+
+/**
+ * 这个包是不是「按 wadalign 生成的、LTK 用不了」：只有这一个方向不安全
+ * （网格原样复制 → patcher 判 skinhack）。LTK 的包给 wadalign 能用，不拦。
+ * 没记后端的老包返回 false（两种都能用）。
+ */
+export const builtForOtherBackend = (
+  check: SkinCheckResult | null,
+  backend: 'wadalign' | 'ltk'
+): boolean => check?.backend === 'wadalign' && backend === 'ltk';
 
 /** 把检查结果压成一句给用户看的话 */
 export const describeSkinCheck = (
