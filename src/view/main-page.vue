@@ -203,6 +203,10 @@
     heroList.forEach((item) => {
       heroIdAliasMap[item.heroId] = item.alias;
     });
+    // 英雄列表加载完成前就收到过后台选择事件（heroAlias 当时为空）：补上名字
+    if (heroId.value && !heroAlias.value) {
+      heroAlias.value = heroIdAliasMap[heroId.value] || '';
+    }
   };
   loadHeroList();
 

@@ -7,6 +7,7 @@ import { isObject } from '@ilzf/utils';
 import bus from '@/utils/bus';
 import { notify } from '@/utils/kit-utils';
 import useGlobalState from '@/hooks/use-global-state';
+import router from '@/router/router';
 // 执行后台的方法
 export const executeFunction = async (funcName: string, ...args: any[]) => {
   args = args.map((item) => {
@@ -59,6 +60,13 @@ ipcRenderer.on('champion-selected', (_event, championId: string) => {
   heroId.value = `${championId}`;
   heroAlias.value = heroIdAliasMap[`${championId}`];
   bus.emit('champion-selected', `${championId}`);
+  // 英雄选择的效果（皮肤面板）只在主页渲染：不在主页时收到事件要切回主页，
+  // 否则用户停在战绩/已使用皮肤页上看不到任何反应（事件被静默吞掉）。
+  if (router.currentRoute.value.path !== '/') {
+    router.push('/').catch(() => {
+      // 忽略导航失败
+    });
+  }
 });
 ipcRenderer.on('notify-lcu-connect', (_event, lcuState_: boolean) => {
   lcuState.value = lcuState_;

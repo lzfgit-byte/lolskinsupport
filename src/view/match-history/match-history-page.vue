@@ -1,5 +1,11 @@
 <template>
   <div class="mh-page">
+    <!-- 返回按钮：任何状态（未连接 / 加载中 / 已连接）都放在页面顶部，始终可见。
+         之前它只在召唤师卡片里，未连接客户端时 summoner 为空、整块不渲染，用户会困在本页。 -->
+    <div class="mh-topbar">
+      <a-button class="back-btn" @click="goBack">← 返回</a-button>
+    </div>
+
     <!-- 未连接提示 -->
     <a-alert
       v-if="!lcuConnected"
@@ -19,7 +25,6 @@
       <!-- 召唤师卡片 + 汇总面板 -->
       <div class="mh-summary">
         <div class="player-card">
-          <a-button class="back-btn" @click="goBack">← 返回</a-button>
           <img
             class="player-icon"
             :src="profileIconSrc || getProfileIcon(summoner.profileIconId)"
@@ -388,6 +393,11 @@
     display: flex;
     justify-content: center;
     padding: 80px 0;
+  }
+
+  .mh-topbar {
+    display: flex;
+    align-items: center;
   }
 
   .back-btn {
