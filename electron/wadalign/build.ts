@@ -1061,6 +1061,26 @@ export class PatchBuilder {
     if (!skin0Entry) throw new PackageError(`${label}: no ${skin0Path}`);
     const skin0Raw = skin0Entry[1];
 
+    // Rose build.py:1289-1292 的 foreign 检查（本项目之前漏移植），并放宽到「皮肤规则摆不了的
+    // 任何英雄 WAD 文件」：骨架 .skl、贴图 .tex/.dds、自定义动画等。这类包是「自定义皮肤」——
+    // 皮肤规则只会把网格裁剪硬塞进小槽、把这些文件悄悄丢掉，游戏载入时拿到不匹配的网格+骨架就崩
+    // （31_5 Jade Chogath 就是这么崩的：2 个 .skl 被 skip，载入界面退出）。抛 PackageError 让它回退
+    // 到通用 mod 规则：mod 规则会把这些文件摆进（借用的）槽并把 BIN 指过去。共享 WAD 的非 bank
+    // 文件不算——皮肤规则本来就只摆共享 WAD 的 bank，那是故意的（Rose 同款）。
+    const unplaceable: string[] = [];
+    for (const [ph, [wname, dec]] of modFiles) {
+      if (ph === skin0Ph) continue;
+      if (!wname.toLowerCase().startsWith(`${champion.toLowerCase()}.`)) continue;
+      const m = dec.subarray(0, 4);
+      if (m.equals(SKN_MAGIC) || m.equals(Buffer.from('PROP')) || m.equals(Buffer.from('BKHD'))) continue;
+      unplaceable.push(`${wname} ${ph.toString(16)} (${m.toString('hex')}, ${dec.length} B)`);
+    }
+    if (unplaceable.length > 0) {
+      throw new PackageError(
+        `${label}: ${unplaceable.length} file(s) the skin rules do not place (skeleton/texture/effect) — the general mod rules host them: ${unplaceable.join('; ')}`
+      );
+    }
+
     const hashToPath = new Map<bigint, string>();
     hashToPath.set(anim0Ph, `DATA/Characters/${champion}/Animations/Skin0.bin`);
     const pathRe = /[A-Za-z0-9_/.-]{8,180}\.(?:bin|skn|skl|bnk|wpk|tex|dds)/gi;
