@@ -4,6 +4,10 @@
  * 对应 Rose 1.6.0 `injection/core/backend.py` 的 `WadAlignBackend`（提交 a9b755cd），
  * 但触发方式按本项目的习惯：用户点「使用皮肤」时构建并写入，点「停止注入」或退出时还原。
  *
+ * 2026-12-20 按 Bullet #100（提交 6ead3be）加了**对局中还原**：游戏报告数据加载完成
+ * 后几秒就把原始字节还回去（`LiveRestoreWatcher`），不再整局带着补丁——Vanguard 的
+ * 完整性扫描只会在对局剩余时间看到游戏自己的文件（见 `electron/wadalign/live-restore.ts`）。
+ *
  * 与 LTK 后端（`ltfSession.ts`）的差异：
  *  - 不启动任何外部程序，直接改游戏 WAD 的槽数据（头/目录不动）；
  *  - 写入前必须确认游戏本体（League of Legends.exe）没在跑，否则文件被占用；
@@ -19,7 +23,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { configPath, defaultGamePath, tempPath } from '../const';
 import { readJsonConfig } from '../utils/json-config';
-import { GameFilesPatched, buildPatch } from '../wadalign/build';
+import { GameFilesPatched, buildLog, buildPatch } from '../wadalign/build';
+import { LiveRestoreWatcher } from '../wadalign/live-restore';
 import { createModsAdapter } from '../wadalign/mods';
 import { PatchStore } from '../wadalign/patch-store';
 
@@ -74,9 +79,18 @@ export class WadAlignInjector {
   private applying = false;
   private applied: boolean;
   private shuttingDown = false;
+  private liveRestore: LiveRestoreWatcher | null = null;
+  /** 「游戏是否已报告数据加载」的探针（LCU live client data），由 initLcu 注入 */
+  private liveProbe: (() => Promise<boolean>) | null = null;
 
   constructor() {
     this.applied = this.store.applied();
+  }
+
+  /** 注入「游戏已报告数据加载」的探针（lcuConnector.hasEnteredGame）。
+   *  没注入时对局中还原只靠兜底计时（游戏进程出现 3 分钟后还原）。 */
+  setLiveRestoreProbe(probe: (() => Promise<boolean>) | null): void {
+    this.liveProbe = probe;
   }
 
   /** 补丁是否已经写进游戏 WAD */
@@ -97,6 +111,9 @@ export class WadAlignInjector {
     if (this.applying) return { ok: false, error: '正在应用另一个皮肤，请稍候' };
     if (this.shuttingDown) return { ok: false, error: '程序正在退出，不再注入' };
     this.applying = true;
+    // 换皮肤：上一局的对局中还原监视先停掉（它盯着的是上一份补丁）
+    this.liveRestore?.cancel();
+    this.liveRestore = null;
     try {
       const finalDir = wadFinalDir();
       if (finalDir === null) return { ok: false, error: '找不到游戏的 DATA\\FINAL 目录，请在设置里检查游戏路径' };
@@ -134,6 +151,7 @@ export class WadAlignInjector {
       }
       this.store.apply(patch, { lockTimeoutMs: 5000 });
       this.applied = true;
+      this.armLiveRestore(finalDir);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: (error as Error)?.message ?? String(error) };
@@ -142,8 +160,37 @@ export class WadAlignInjector {
     }
   }
 
+  /** 补丁写成功后武装对局中还原（Bullet #100）：游戏把皮肤读进内存后几秒，
+   *  把原始字节还回去，不再整局带着补丁。 */
+  private armLiveRestore(finalDir: string | null): void {
+    this.liveRestore?.cancel();
+    this.liveRestore = new LiveRestoreWatcher({
+      isGameRunning: isGameProcessRunning,
+      hasEnteredGame: this.liveProbe ?? undefined,
+      restore: async () => {
+        try {
+          const ok = this.store.restore({
+            lockTimeoutMs: 10000,
+            ...(finalDir ? { finalDir } : {}),
+          });
+          this.applied = this.store.applied();
+          return ok;
+        } catch (error) {
+          // 游戏还占着文件：记录还在，停止注入/下次启动时会再试
+          this.applied = this.store.applied();
+          buildLog.warn(`对局中还原出错：${(error as Error)?.message ?? String(error)}`);
+          return false;
+        }
+      },
+      log: (message) => buildLog.info(message),
+    });
+    this.liveRestore.arm();
+  }
+
   /** 停止注入：立刻还原（用户点「停止注入」） */
   async stop(): Promise<void> {
+    this.liveRestore?.cancel();
+    this.liveRestore = null;
     const finalDir = wadFinalDir();
     try {
       if (this.store.applied()) {
@@ -160,6 +207,8 @@ export class WadAlignInjector {
   /** 程序退出：游戏在跑就先不动（它正读着 WAD），留给下次启动还原 */
   async shutdown(): Promise<void> {
     this.shuttingDown = true;
+    this.liveRestore?.cancel();
+    this.liveRestore = null;
     if (!this.store.applied()) {
       this.applied = false;
       return;

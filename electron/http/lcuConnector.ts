@@ -478,6 +478,49 @@ export class LCUConnector extends EventEmitter {
     return null;
   }
 
+  /**
+   * 游戏是否已进入对局并报告了数据加载。
+   *
+   * 对应 Bullet 的 `crates/bullet-app/src/game/live_game/handle.rs::has_entered_game`
+   * （#100 引入）：allPlayers 非空，且（gameTime > 0 或出现 GameStart 事件）。
+   * wadalign 的「对局中还原」用它判断游戏已经把皮肤读进内存（此时把游戏 WAD 还回
+   * 原始字节不会再影响本局，见 `electron/wadalign/live-restore.ts`）。
+   *
+   * `/liveclientdata/allgamedata` 的字段两种形态都兼容：
+   * 嵌套（`gameData.gameTime`、`events.Events`，Bullet 实测的形态）与扁平
+   * （顶层 `gameTime`、`events` 直接是数组）。任何异常都当「还没进入」。
+   */
+  async hasEnteredGame(): Promise<boolean> {
+    try {
+      const data = await this.requestLiveClientAPI('/liveclientdata/allgamedata');
+      if (!data || typeof data !== 'object') return false;
+      const players = Array.isArray(data.allPlayers)
+        ? data.allPlayers
+        : Array.isArray(data.players)
+          ? data.players
+          : null;
+      if (!players || players.length === 0) return false;
+      const gameTime =
+        typeof data.gameData?.gameTime === 'number'
+          ? data.gameData.gameTime
+          : typeof data.gameTime === 'number'
+            ? data.gameTime
+            : 0;
+      if (gameTime > 0) return true;
+      const rawEvents = Array.isArray(data.events)
+        ? data.events
+        : Array.isArray(data.events?.Events)
+          ? data.events.Events
+          : [];
+      return rawEvents.some((event: any) => {
+        const name = String(event?.EventName ?? event?.eventName ?? event?.name ?? '').trim();
+        return name === 'GameStart';
+      });
+    } catch {
+      return false;
+    }
+  }
+
   private async handleMultiKillEvent(event: any): Promise<void> {
     const killerName = String(event?.KillerName ?? event?.killerName ?? '').trim();
     const killStreak = Number(event?.KillStreak ?? event?.killStreak ?? 0);

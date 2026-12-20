@@ -32,12 +32,17 @@ const safeSend = (win: BrowserWindow, channel: string, ...args: any[]) => {
 export const initLcu = async (win: BrowserWindow) => {
   lcuConnector.startAutoConnect();
   await gameflowMonitor.start();
+  // wadalign 对局中还原（Bullet #100）：用 LCU live client data 判断「游戏已进入
+  // 对局并报告数据加载」。从此游戏把皮肤读进内存后几秒就把 WAD 还回原始字节，
+  // 不再整局带着补丁（Vanguard 完整性扫描只看到游戏自己的文件）。
+  wadAlignInjector.setLiveRestoreProbe(() => lcuConnector.hasEnteredGame());
   gameflowMonitor.on('champion-selected', (args) => {
     safeSend(win, 'champion-selected', args?.championId);
   });
   gameflowMonitor.on('phase-changed', (phase: string) => {
-    // 一局结束后把游戏 WAD 还回去：下一局选人时会按记住的皮肤重新注入
-    // （Rose 也是在游戏结束后还原；不还原的话 WAD 会一直带着补丁）
+    // 一局结束后把游戏 WAD 还回去：正常情况对局中还原已经做过了（还原是幂等的，
+    // 这里只是兜底——加载页崩了、LCU 没连上等场景由它收尾）；下一局选人时会按
+    // 记住的皮肤重新注入
     if (phase === 'EndOfGame' || phase === 'PreEndOfGame' || phase === 'WaitingForStats') {
       void wadAlignInjector.stop();
     }

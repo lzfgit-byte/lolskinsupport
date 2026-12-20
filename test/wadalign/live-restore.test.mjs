@@ -1,0 +1,225 @@
+/**
+ * 对局中还原监视器（live-restore）测试。
+ *
+ * 对应 Bullet #100（6ead3be）的时机语义：补丁写入后盯着游戏进程；游戏报告数据
+ * 加载完成几秒后把原始字节还回去；等不到报告就走兜底；游戏提前退出就立刻还。
+ * 全程假时钟（sleep 只推进时钟并跑场景钩子），不碰游戏目录、不碰用户数据目录。
+ */
+import assert from 'node:assert/strict';
+import path from 'node:path';
+
+const ROOT = 'D:/projects/lolskinsupport';
+const TMP = path.join(ROOT, 'test', '.tmp', 'wadalign');
+const load = (name) => import(`file:///${path.join(TMP, name).replace(/\\/g, '/')}`);
+
+const {
+  LiveRestoreWatcher,
+  GAME_PROCESS_POLL_MS,
+  LIVE_DATA_POLL_MS,
+  RESTORE_DELAY_MS,
+  FALLBACK_RESTORE_MS,
+} = await load('live-restore.mjs');
+
+assert.ok(GAME_PROCESS_POLL_MS > 0 && LIVE_DATA_POLL_MS > 0);
+assert.ok(RESTORE_DELAY_MS > 0 && FALLBACK_RESTORE_MS > RESTORE_DELAY_MS);
+
+/** 假时钟 harness：sleep 推进时钟并执行场景钩子；restore 记录调用次数与时刻 */
+function harness(opts = {}) {
+  let clock = 0;
+  let sleeps = 0;
+  const state = {
+    gameRunning: !!opts.gameRunning,
+    entered: !!opts.entered,
+    restoreCalls: 0,
+    restoreResult: opts.restoreResult ?? true,
+    logs: [],
+    enteredAt: null,
+    clockAtRestore: null,
+    onSleep: opts.onSleep ?? null,
+  };
+  const deps = {
+    isGameRunning: async () => state.gameRunning,
+    hasEnteredGame: opts.noProbe ? undefined : async () => state.entered,
+    restore: async () => {
+      state.restoreCalls += 1;
+      state.clockAtRestore = clock;
+      return state.restoreResult;
+    },
+    log: (message) => state.logs.push(message),
+    sleep: async (ms) => {
+      clock += ms;
+      sleeps += 1;
+      if (state.onSleep) await state.onSleep({ sleeps, clock, state });
+    },
+    now: () => clock,
+  };
+  return { state, deps, getClock: () => clock, getSleeps: () => sleeps };
+}
+
+const settleTurns = async () => {
+  for (let i = 0; i < 10; i++) await new Promise((resolve) => setImmediate(resolve));
+};
+
+let passed = 0;
+const check = (name, fn) => {
+  try {
+    fn();
+    passed += 1;
+    console.log(`  ok - ${name}`);
+  } catch (error) {
+    console.error(`  not ok - ${name}`);
+    throw error;
+  }
+};
+
+// 1. 完整路径：游戏启动 → 报告数据加载 → 几秒后还原
+{
+  const h = harness();
+  const watcher = new LiveRestoreWatcher(h.deps);
+  h.state.onSleep = ({ sleeps, state, clock }) => {
+    if (sleeps === 3) state.gameRunning = true;
+    if (sleeps === 8) {
+      state.entered = true;
+      state.enteredAt = clock;
+    }
+  };
+  watcher.arm();
+  await watcher.whenSettled();
+  check('游戏报告数据加载后还原（完整路径）', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(watcher.isRestored());
+    assert.ok(!watcher.isPending());
+    assert.ok(h.state.enteredAt !== null, '场景里应已报告数据加载');
+    assert.ok(
+      h.state.clockAtRestore - h.state.enteredAt >= RESTORE_DELAY_MS,
+      `还原应在报告后至少 ${RESTORE_DELAY_MS} ms（实际 ${h.state.clockAtRestore - h.state.enteredAt} ms）`
+    );
+    assert.ok(h.state.logs.some((m) => m.includes('游戏进程已启动')));
+    assert.ok(h.state.logs.some((m) => m.includes('游戏已报告数据加载完成')));
+    assert.ok(h.state.logs.some((m) => m.includes('all_restored=true')));
+  });
+}
+
+// 2. 兜底：游戏一直在跑但始终不报告 → 到兜底时限还原
+{
+  const h = harness({ gameRunning: true });
+  const watcher = new LiveRestoreWatcher(h.deps);
+  watcher.arm();
+  await watcher.whenSettled();
+  check('等不到数据加载报告时走兜底还原', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(watcher.isRestored());
+    assert.ok(h.getClock() >= FALLBACK_RESTORE_MS, `兜底应在 ${FALLBACK_RESTORE_MS} ms 后（实际 ${h.getClock()}）`);
+    assert.ok(h.state.logs.some((m) => m.includes('兜底')));
+    assert.ok(!h.state.logs.some((m) => m.includes('游戏已报告数据加载完成')));
+  });
+}
+
+// 3. 没有探针（LCU 没连上）：只靠兜底计时
+{
+  const h = harness({ gameRunning: true, noProbe: true });
+  const watcher = new LiveRestoreWatcher(h.deps);
+  watcher.arm();
+  await watcher.whenSettled();
+  check('没有 LCU 探针时兜底还原仍然发生', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(watcher.isRestored());
+    assert.ok(h.getClock() >= FALLBACK_RESTORE_MS);
+  });
+}
+
+// 4. 游戏没报告就退出（加载页崩溃/直接关掉）：立刻还原，不等兜底
+{
+  const h = harness({ gameRunning: true });
+  const watcher = new LiveRestoreWatcher(h.deps);
+  h.state.onSleep = ({ sleeps, state }) => {
+    if (sleeps === 3) state.gameRunning = false;
+  };
+  watcher.arm();
+  await watcher.whenSettled();
+  check('游戏提前退出时立刻还原', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(watcher.isRestored());
+    assert.ok(h.getClock() < FALLBACK_RESTORE_MS, '不应等满兜底时限');
+    assert.ok(h.state.logs.some((m) => m.includes('游戏已退出')));
+  });
+}
+
+// 5. cancel()：取消后不再还原（换皮肤/停止注入/退出时调用）
+{
+  const h = harness({ gameRunning: true });
+  const watcher = new LiveRestoreWatcher(h.deps);
+  h.state.onSleep = () => watcher.cancel();
+  watcher.arm();
+  await watcher.whenSettled();
+  check('cancel 后不再还原', () => {
+    assert.equal(h.state.restoreCalls, 0);
+    assert.ok(!watcher.isPending());
+    assert.ok(!watcher.isRestored());
+  });
+}
+
+// 6. 取消后重新 arm（换皮肤）：旧任务作废，只有新任务还原一次
+{
+  const h = harness();
+  const watcher = new LiveRestoreWatcher(h.deps);
+  let settled2 = null;
+  let rearmed = false;
+  h.state.onSleep = ({ sleeps, state, clock }) => {
+    if (sleeps === 2 && !rearmed) {
+      watcher.cancel();
+      watcher.arm();
+      settled2 = watcher.whenSettled();
+      rearmed = true;
+    }
+    if (sleeps === 5) state.gameRunning = true;
+    if (sleeps === 9) {
+      state.entered = true;
+      state.enteredAt = clock;
+    }
+  };
+  watcher.arm();
+  await settleTurns();
+  assert.ok(rearmed && settled2, '钩子里应已完成取消+重新 arm');
+  await settled2;
+  check('取消后重新 arm 只还原一次（旧任务不抢跑）', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(watcher.isRestored());
+    assert.ok(h.state.clockAtRestore - h.state.enteredAt >= RESTORE_DELAY_MS);
+  });
+}
+
+// 7. 还原失败（游戏占着文件）：不空转重试，记录留给停止注入/下次启动
+{
+  const h = harness({ gameRunning: true, restoreResult: false });
+  const watcher = new LiveRestoreWatcher(h.deps);
+  watcher.arm();
+  await watcher.whenSettled();
+  check('还原失败时停止监视（不无限重试）', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(!watcher.isRestored());
+    assert.ok(h.getSleeps() <= FALLBACK_RESTORE_MS / LIVE_DATA_POLL_MS + 2, '不应在失败后继续轮询');
+    assert.ok(h.state.logs.some((m) => m.includes('未完成')));
+  });
+}
+
+// 8. 还原抛异常：同样收尾，不当成还原成功
+{
+  const h = harness({ gameRunning: true });
+  const watcher = new LiveRestoreWatcher({
+    ...h.deps,
+    restore: async () => {
+      h.state.restoreCalls += 1;
+      throw new Error('WadLocked');
+    },
+  });
+  watcher.arm();
+  await watcher.whenSettled();
+  check('还原抛异常时收尾且不算成功', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(!watcher.isRestored());
+    assert.ok(h.state.logs.some((m) => m.includes('出错')));
+  });
+}
+
+console.log(`live-restore: ${passed} 组场景全部通过`);

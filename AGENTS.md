@@ -205,9 +205,17 @@
 - **zstd 帧差异**：Node 的 zstd 与 Python `zstandard` 压出来的帧长度略有不同
   （抽样 −80…+8694 B）。正确性只要求「解压回来等于目标 + 校验和命中」，
   对拍比的是解压后的字节，不是槽字节。新包在槽预算临界处选槽可能与 Rose 分叉。
+- **对局中还原（2026-12-20 加，跟随 Bullet #100 `6ead3be`）**：补丁写成功后
+  `LiveRestoreWatcher`（`electron/wadalign/live-restore.ts`，纯 Node、依赖可注入）
+  盯着游戏进程；LCU liveclientdata 报告「数据加载完成」（`lcuConnector.hasEnteredGame()`，
+  `initLcu` 里注入探针；`allPlayers` 非空且 `gameTime>0`/`GameStart` 事件，对应 Bullet 的
+  `has_entered_game`）后 5 秒把原始字节还回去，兜底 3 分钟。背景：2026-12-16 起 Vanguard
+  完整性扫描会把整局带补丁的 WAD 踢出对局（退出码 `0x1B6E`）；Rose 1.6.x 还没修（issue #644）。
+  还原失败不丢记录，一局结束的 `stop()` 是幂等兜底。已知缺口：断线重连皮肤不回来（同 Bullet）。
+  测试：`wadalign:test` 里的 `live-restore`（假时钟 8 组场景）。
 
 - 测试：`npm run wadalign:test`（xxh3 / xxh3-align / propbin / bintree / textures /
-  patch-store / mods 对拍 / 真实包端到端）。对拍基准是 Rose 的 Python 实现：
+  patch-store / live-restore / native-buffer / mods 对拍 / 真实包端到端）。对拍基准是 Rose 的 Python 实现：
   `%TEMP%\rose-160` + `%TEMP%\rose-ref` 虚拟环境；
   - 2026-12-10（游戏更新前）13 个真实包 **逐槽一致（334 个槽）**，留档
     `%TEMP%\wadalign-mods-check\ref-13pkgs-2026-12-10.json`；
@@ -223,4 +231,3 @@
   回归测试是 `test/wadalign/native-buffer.test.mjs`（把全局 Buffer 换成 polyfill 再验原型）。
 - 安全：`PatchStore` 只在游戏 `DATA/FINAL` 的 WAD 数据区写、头目录不动；
   **任何测试都不许往游戏目录或用户数据目录写**，只在 `%TEMP%` 的副本上做。
-

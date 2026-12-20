@@ -1,8 +1,11 @@
 # 技术说明：WAD 对齐注入（wadalign，新版后端）
 
-> 状态：**已实现、已在游戏内验证**（2026-12-10）。默认后端；旧版 LTK 后端保留，可在
-> 「设置 → 皮肤设置 → 注入方式」切换。
-> 上游参考：Rose 1.6.0（提交 `a9b755cd`）的 `injection/wadalign/*`（Python）。
+> 状态：**已实现、已在游戏内验证**（2026-12-10）。2026-12-20 按 Bullet #100 加了
+> **对局中还原**（游戏报告数据加载后几秒就把原始字节还回去，见 §4.3）——此前整局
+> 带着补丁的 WAD 会被 12-16 起的 Vanguard 完整性扫描踢出对局。默认后端；旧版 LTK
+> 后端保留，可在「设置 → 皮肤设置 → 注入方式」切换。
+> 上游参考：Rose 1.6.0（提交 `a9b755cd`）的 `injection/wadalign/*`（Python）；
+> 对局中还原跟随 Bullet #100（提交 `6ead3be`）。
 > 本文只讲移植进本项目之后**实际是怎么工作的**；LTK 旧流程见 [HOW-IT-WORKS.md](HOW-IT-WORKS.md)。
 
 **目录**：1 概括 · 2 两代对比 · 3 原理 · 4 链路 · 5 改动清单 · 6 模块详解 · 7 放置规则 ·
@@ -29,7 +32,7 @@
 | 谁改游戏 | LTK Manager 的 patcher（外部进程，运行时挂钩） | 本程序，直接写 `.wad.client` |
 | 依赖 | 本机必须装 LTK Manager + `ltf` 桥 | 无（纯 Node） |
 | 写入时机 | 启动游戏时由 patcher 加载 | 点「使用皮肤」/「载入全部」时写盘 |
-| 还原时机 | 停止 patcher | 一局结束 / 停止注入 / 退出程序 / 下次启动 |
+| 还原时机 | 停止 patcher | **对局中**：游戏报告数据加载后几秒（兜底：停止注入 / 退出 / 下次启动，§4.3） |
 | 失败影响 | patcher 不启动，游戏原样 | 槽字节原样还原；记录留着下次还 |
 | 支持范围 | 皮肤、地图、字体、GameData… | **只皮肤包**（§9） |
 
@@ -192,11 +195,13 @@ if (!decompress(solved).equals(payload)) throw new FitError(`${key}: aligned chu
 | 点「使用皮肤」（单个） | `applySkins([skin])` | `export/index.ts: injectSkin` |
 | 「加载所有皮肤」按钮（皮肤使用页） | `applySkins(skins)` 合成**一份**补丁 | `export/index.ts: loadSkins` |
 | 点「停止注入」 | `stop()` → 还原 | `shoutDownModTools` |
-| 一局结束（`EndOfGame` / `PreEndOfGame` / `WaitingForStats`） | `stop()` → 还原 | `http/connect-league-legends.ts` |
+| **游戏报告数据加载完成**（对局中） | 几秒后把原始字节还回去（**主还原路径**，§4.3） | `wadalign/live-restore.ts`（`initLcu` 注入探针） |
+| 一局结束（`EndOfGame` / `PreEndOfGame` / `WaitingForStats`） | `stop()` → 还原（兜底，幂等） | `http/connect-league-legends.ts` |
 | 程序退出 | `shutdown()`：游戏在跑就不动，留给下次启动 | `export/shutdown.ts` |
 | 程序启动 | `recoverAtStartup()`：上次崩溃/被杀留下的补丁还回去 | `main/index.ts` |
 
 状态指示灯（`notify-mod-tools-connect`）取两个后端的并集：`ltfInjector.isRunning() || wadAlignInjector.isRunning()`。
+对局中还原完成后补丁已不在盘上，指示灯会灭（皮肤仍在内存里生效到本局结束）。
 
 ### 4.2 崩溃、被杀、断电
 
@@ -210,6 +215,35 @@ if (!decompress(solved).equals(payload)) throw new FitError(`${key}: aligned chu
 
 还原失败（游戏还占着文件）不会丢记录：`restore()` 返回 `false`，记录留着，下次
 `applySkins` 之前或下次启动再还。
+
+### 4.3 对局中还原（2026-12-20，跟随 Bullet #100）
+
+**背景**：2026-12-16 起 Riot Vanguard 会对磁盘上的游戏文件做完整性扫描。整局都带着
+补丁的 WAD 会被判「your game files are corrupted, Riot Vanguard integrity violation」
+（游戏退出码 `0x1B6E`，直接被踢出对局）。Rose 1.6.x 因为仍然「等游戏退出再还原」
+而没修（其 issue #644 仍 open）；Bullet 在 #100（提交 `6ead3be`，12-19）修好并真局
+验证：皮肤正常加载、对局结束后文件完好、Windows 事件日志里无反作弊事件。
+
+**机制**（`electron/wadalign/live-restore.ts`，对应 Bullet 的
+`trigger/live_restore.rs` + `provider/on_disk/restore.rs` 的 `make_settle_hook`）：
+
+1. 补丁写成功后（游戏还没起）武装 `LiveRestoreWatcher`，盯着游戏进程（2 s 轮询）；
+2. 游戏进程出现后，轮询 LCU `/liveclientdata/allgamedata`（2 s）等「数据加载完成」：
+   `allPlayers` 非空且（`gameTime > 0` 或出现 `GameStart` 事件）——对应 Bullet 的
+   `live_game::has_entered_game`（`lcuConnector.hasEnteredGame()` 实现，嵌套/扁平两种
+   字段形态都兼容）；
+3. 报告完成后**再等 5 秒**（加载屏刚结束游戏可能还在做收尾读取），把原始字节还回去；
+4. 兜底：等不到报告（LCU 没连上等）就在游戏进程出现 **3 分钟**后直接还原；
+   游戏没报告就提前退出（加载页崩溃/直接关掉）则立刻还原；
+5. 还原失败（游戏占着文件）不丢记录、不空转重试，由一局结束的 `stop()`（幂等兜底）
+   或下次启动的 `recoverAtStartup()` 收尾。
+
+**效果**：皮肤在对局加载时被读进内存，磁盘文件在对局开始几秒内回到原始字节——
+Vanguard 对局剩余时间的扫描看到的都是游戏自己的文件。附带的好处：**对局进行中关掉
+本程序不再让本局皮肤失效**（补丁早已还原；旧行为见 README「运行环境注意事项」）。
+
+**已知限制**（与 Bullet 一致）：断线重连回同一局不会重新武装，重连后是原皮肤；
+重连前重新点一次「使用皮肤」即可恢复。
 
 ---
 
@@ -439,6 +473,8 @@ DDS 头 + 数据；`bgraTexAsDxt5` 在必须压成 DXT5 时才重编码。测试
   在槽预算临界处，选槽可能与 Rose 分叉。
 - **地图未知**：见 §7.3。
 - **游戏在跑不能写**：`applySkins` 会直接拒绝；`shutdown` 会留着补丁等下次启动还原。
+- **断线重连不恢复皮肤**（与 Bullet #100 的已知缺口一致）：对局中还原把文件还回去之后，
+  重连回同一局读到的是游戏自己的文件（原皮肤）。重连前重新点一次「使用皮肤」即可。
 - **不做 LTK 的 skinhack 检查**（wadalign 下）：`skin-check.ts` 那套名字扫描只在 LTK 的
   patcher 里有意义，`injectSkin` / `loadSkins` 在 wadalign 下直接跳过；生成包时也不再为了
   过检查做额外处理——`skin-rebase.ts` 的网格**原样复制**（不再加 `null_bone`／多顶点），
@@ -463,8 +499,12 @@ npm run wadalign:test
 | `propbin` / `bintree` | 64 个 fixture、713 个对象，与 Python 逐字节一致（`全部通过`） |
 | `textures` | **12 checks / 0 failures** |
 | `patch-store` | **5 checks / 0 failures**（写入 / 还原 / 中断 / 记录丢失） |
+| `live-restore` | **8 组场景 / 0 failures**（完整路径 / 兜底 / 无探针 / 游戏提前退出 / 取消 / 重新 arm / 还原失败 / 抛异常，假时钟） |
 
 最后全量运行（2026-12-10）：`EXIT=0`。
+2026-12-20（加对局中还原后）：`live-restore`、`patch-store`、`native-buffer` 全过；
+`xxh3` 的参考向量（`%TEMP%\xxh3-fixtures\cases.json`）与 `mods` 的 Python 基准
+（`%TEMP%\rose-ref`）是 `%TEMP%` 里的历史产物，被清理后需先重新生成才能跑（见 §10.5）。
 
 单跑某一个：
 
@@ -614,3 +654,5 @@ npm run wadalign:test
 | 触发方式 | 后端类 + 前端调用 | 本项目用 `applySkins/stop/shutdown/recoverAtStartup` 贴合「点使用皮肤」 |
 | 地图 ID | 上层传入 | 注入器按 `[11, 12, null]` 阶梯尝试（选人时不知道地图） |
 | 失败回退 | 无 | `fallbackToLtk`：新版放不下自动改用 LTK |
+| 还原时机 | 游戏退出后才还原（1.6.x 至今，Vanguard 完整性扫描仍会踢对局，issue #644） | **对局中还原**（Bullet #100）：游戏报告数据加载后几秒还回去（§4.3） |
+| 「已加载」信号 | 无（等游戏退出） | LCU `/liveclientdata/allgamedata`（`allPlayers` 非空且 `gameTime>0`/`GameStart` 事件），对应 Bullet 的 `has_entered_game` |
