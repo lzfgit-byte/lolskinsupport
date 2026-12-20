@@ -63,9 +63,18 @@
   </div>
   <FloatButtonGroup :handle-draw-open="handleDrawOpen"></FloatButtonGroup>
 
-  <!-- 启动英雄联盟（游戏已启动时隐藏） -->
-  <div v-if="!gameRunning && !heroId" class="launch-game-bar">
-    <button class="launch-game-btn" :disabled="launching" @click="handleLaunchGame">
+  <!-- 启动/停止英雄联盟：没在跑显示启动，在跑显示停止 -->
+  <div v-if="!heroId" class="launch-game-bar">
+    <button
+      v-if="gameRunning"
+      class="launch-game-btn stop-btn"
+      :disabled="stopping"
+      @click="handleStopGame"
+    >
+      <span class="launch-icon">■</span>
+      <span>{{ stopping ? '停止中...' : '英雄联盟，停止！' }}</span>
+    </button>
+    <button v-else class="launch-game-btn" :disabled="launching" @click="handleLaunchGame">
       <span class="launch-icon">▶</span>
       <span>{{ launching ? '启动中...' : '英雄联盟，启动！' }}</span>
     </button>
@@ -104,13 +113,15 @@
     f_launchLeagueOfLegends,
     f_launchLeagueOfLegendsAt,
     f_setIdName,
+    f_stopLeagueOfLegends,
   } from '@/utils/business';
 
   const { heroId, heros, heroAlias, heroIdAliasMap } = useGlobalState();
   const router = useRouter();
 
-  // ===================== 启动英雄联盟 =====================
+  // ===================== 启动/停止英雄联盟 =====================
   const launching = ref(false);
+  const stopping = ref(false);
   const gameRunning = ref(false);
   const clientModalOpen = ref(false);
   const clientCandidates = ref<string[]>([]);
@@ -165,6 +176,22 @@
       message.error(`启动失败: ${e}`);
     } finally {
       launching.value = false;
+    }
+  };
+
+  const handleStopGame = async () => {
+    if (stopping.value) {
+      return;
+    }
+    stopping.value = true;
+    try {
+      await f_stopLeagueOfLegends();
+      // 立刻刷新按钮状态（停止后换回「启动」按钮）；成功/失败提示由主进程发
+      void checkGameRunning();
+    } catch (e) {
+      message.error(`停止失败: ${e}`);
+    } finally {
+      stopping.value = false;
     }
   };
 
@@ -548,6 +575,16 @@
     &:disabled {
       opacity: 0.6;
       cursor: not-allowed;
+    }
+  }
+
+  /* 停止按钮：和启动同款形状，换成红色 */
+  .stop-btn {
+    background: linear-gradient(135deg, #b0413e 0%, #eab6a8 50%, #b0413e 100%);
+    border-color: #7e2c2a;
+
+    &:hover:not(:disabled) {
+      box-shadow: 0 12px 32px rgba(176, 65, 62, 0.35);
     }
   }
 

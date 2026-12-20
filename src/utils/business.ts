@@ -380,6 +380,14 @@ export const f_launchLeagueOfLegendsAt = async (clientPath: string) => {
 export const f_isGameRunning = async (): Promise<boolean> => {
   return executeFunction('isGameRunning');
 };
+/** export const stopLeagueOfLegends = async () => {} */
+export const f_stopLeagueOfLegends = async (): Promise<{
+  ok: boolean;
+  msg: string;
+  killed: string[];
+}> => {
+  return executeFunction('stopLeagueOfLegends');
+};
 /**
  * 皮肤自动同步（定时检查 LeagueSkins 清单，通过代理下载新增/变化的皮肤）
  */

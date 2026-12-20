@@ -6,6 +6,9 @@
  *   1. 更新语言配置文件（apply 所选语言）
  *   2. 启动配置文件监听
  *   3. 找到 RiotClientServices.exe 并启动游戏
+ *
+ * 停止（stopLeagueOfLegends，2026-12-20 加）：游戏 + Riot 客户端一起关，但顺序是
+ * 「先关游戏本体 → 确认游戏进程已退出 → 再关 Riot 客户端」（用户要求）。
  */
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -140,4 +143,73 @@ export const isGameRunning = async (): Promise<boolean> => {
     isProcessRunning('League of Legends.exe'),
   ]);
   return clientRunning || gameRunning;
+};
+
+// ===================== 停止英雄联盟 =====================
+
+/** 游戏本体进程（现行名与旧名，和 wadalign 注入器的 GAME_EXECUTABLES 一致） */
+const GAME_PROCESSES = ['League of Legends.exe', 'League of Legends (TM) Client.exe'];
+/** Riot 客户端进程（含新版客户端界面；没在跑的会被下面的检查直接跳过） */
+const RIOT_CLIENT_PROCESSES = ['RiotClientServices.exe', 'RClient.exe', 'RiotClientCrashHandler.exe'];
+
+/** 强杀后等进程退出的轮询确认；taskkill /F 通常即时生效，这里只是兜底 */
+const PROCESS_GONE_TIMEOUT_MS = 10_000;
+const PROCESS_GONE_POLL_MS = 300;
+
+/** 按镜像名强杀；返回它是否真的在跑（没跑就什么都不做） */
+const killImageName = async (imageName: string): Promise<boolean> => {
+  if (!(await isProcessRunning(imageName))) return false;
+  await new Promise<void>((resolve) => {
+    execFile('taskkill', ['/F', '/IM', imageName], { windowsHide: true }, () => resolve());
+  });
+  return true;
+};
+
+/** 等进程从 tasklist 里消失；返回是否已经没了 */
+const waitProcessGone = async (imageName: string): Promise<boolean> => {
+  const deadline = Date.now() + PROCESS_GONE_TIMEOUT_MS;
+  while (Date.now() < deadline) {
+    if (!(await isProcessRunning(imageName))) return true;
+    await new Promise((resolve) => setTimeout(resolve, PROCESS_GONE_POLL_MS));
+  }
+  return !(await isProcessRunning(imageName));
+};
+
+/**
+ * 停止英雄联盟：先关游戏本体并确认它退出，再关 Riot 客户端。
+ * 游戏进程关不掉时报错返回（不动 Riot 客户端）；本来就没在跑时返回 killed 为空。
+ */
+export const stopLeagueOfLegends = async (): Promise<{
+  ok: boolean;
+  msg: string;
+  killed: string[];
+}> => {
+  const killed: string[] = [];
+  // 1. 先关游戏本体
+  for (const name of GAME_PROCESSES) {
+    if (await killImageName(name)) killed.push(name);
+  }
+  // 2. 确认游戏进程已退出（用户要求：确认游戏关闭之后才关 Riot 客户端）
+  for (const name of GAME_PROCESSES) {
+    if (!(await waitProcessGone(name))) {
+      const msg = `游戏进程没退出: ${name}`;
+      MessageUtil.error(msg);
+      return { ok: false, msg, killed };
+    }
+  }
+  // 3. 再关 Riot 客户端
+  for (const name of RIOT_CLIENT_PROCESSES) {
+    if (await killImageName(name)) killed.push(name);
+  }
+  for (const name of RIOT_CLIENT_PROCESSES) {
+    await waitProcessGone(name);
+  }
+  if (killed.length === 0) {
+    const msg = '英雄联盟没在运行';
+    MessageUtil.warning(msg);
+    return { ok: true, msg, killed };
+  }
+  LogMsgUtil.sendLogMsg(`英雄联盟，停止！已关闭: ${killed.join('、')}`);
+  MessageUtil.success('英雄联盟，停止！');
+  return { ok: true, msg: `已关闭: ${killed.join('、')}`, killed };
 };
