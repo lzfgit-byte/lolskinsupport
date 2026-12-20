@@ -380,9 +380,10 @@ DDS 头 + 数据；`bgraTexAsDxt5` 在必须压成 DXT5 时才重编码。测试
 
 ### 6.9 `wadalign-injector.ts`
 
-门面，只做「时机」和「地图未知」两件事：
+门面，只做「时机」和「地图」两件事：
 
-- 地图阶梯 `[11, 12, null]`：先按召唤峡谷建，放不下再按嚎哭深渊，最后按「不知道地图」建；
+- 地图：注入时从 LCU 读当前对局的地图（`queue.mapId`，`setMapIdSource` 注入）优先按它建；读不到
+  （大厅/没开局/未连接）才退回 `[11, 12, null]` 阶梯（召唤峡谷 → 嚎哭深渊 → 不知道地图）；
 - 所有失败都翻译成中文原因返回给 UI（§11）；
 - `fallbackToLtk`：**包本身没问题、只是新版放不下**（`patch === null`）时置真，调用方自动改用 LTK。
 
@@ -433,15 +434,26 @@ DDS 头 + 数据；`bgraTexAsDxt5` 在必须压成 DXT5 时才重编码。测试
 见 §6.7。**这是绝大多数包真正走的路**：13 个真实包里只有 1 个（Galio `3_4.zip`）
 能靠皮肤规则直接放下，其余 12 个都靠借 Global 槽 + 改 BIN 路径。
 
-### 7.3 地图 ID：为什么有阶梯
+### 7.3 地图 ID：先读实际地图，读不到才退阶梯
 
-注入发生在**选人界面**，那时还不知道这局是哪张地图。地图 ID 只影响两件事：
+地图 ID 只影响两件事：
 
 - 借哪张地图的 `_events.bnk` 槽（放事件音效）；
 - 要不要改那张地图的 BIN。
 
-所以按 `[11, 12, null]` 依次尝试：借错了**顶多少个音效，不会写坏**（槽仍然是长度和校验和
-都对得上的字节）。`null` 表示「不知道地图」，此时跳过借地图槽的 bank。
+注入时先从 LCU 读当前对局的地图（`gameData.queue.mapId`，`connect-league-legends.ts` 用
+`setMapIdSource` 注入给注入器），读得到就**优先按它建**；之后才按 `[11, 12, null]` 阶梯
+兜底（召唤峡谷 → 嚎哭深渊 → 不知道地图）。读不到（大厅 / 没开局 / LCU 未连接）时整个阶梯
+就是兜底。
+
+**游戏只加载这一局正在打的图的 WAD**（Rose `mods.py`："Another map's WADs are not loaded in
+this game"）。所以按别的图建补丁，借进那张图 WAD 的音效 bank 不会被加载，技能音效就没了。
+海克斯大乱斗（内部代号 KIWI，queueId 2400/3270，地图 12）以前硬编码按 `[11, 12, null]` 阶梯
+先试召唤峡谷 11 建：塞不进英雄 WAD 的音效 bank 借进了 Map11 的 `_events.bnk` 槽，而这局游戏
+只加载 Map12，借出去的 bank 不在里面——技能音效听不到（2026-12-20 修，`setMapIdSource`）。
+
+借错了图**顶多少个音效，不会写坏**（槽仍然是长度和校验和对得上的字节）；`null` 表示
+「不知道地图」，此时跳过借地图槽的 bank。
 
 ### 7.4 路径改写
 
@@ -662,10 +674,10 @@ npm run wadalign:test
 | zstd | `zstandard` 库，可选 `size_hint` | `node:zlib` 内置 zstd，无 `size_hint`（窗口自适应） |
 | 文件时间戳 | `os.utime(ns=…)` 纳秒 | `fs.utimesSync` 秒级（只影响「看起来改了时间」） |
 | `plans` / `objindex` | 有 | 未移植（只影响速度） |
-| GameData | 读 YAML 并应用编辑 | 检测到就整包拒绝 |
+| GameData | 读 YAML 并应用编辑 | 不应用编辑、文件照摆（§9） |
 | `.modpkg` | 支持 | 明确拒绝 |
 | 触发方式 | 后端类 + 前端调用 | 本项目用 `applySkins/stop/shutdown/recoverAtStartup` 贴合「点使用皮肤」 |
-| 地图 ID | 上层传入 | 注入器按 `[11, 12, null]` 阶梯尝试（选人时不知道地图） |
+| 地图 ID | 上层传入 | 注入器从 LCU 读当前对局的实际地图（`queue.mapId`）优先按它建；读不到才退 `[11, 12, null]` 阶梯 |
 | 失败回退 | 无 | `fallbackToLtk`：新版放不下自动改用 LTK |
 | 还原时机 | 游戏退出后才还原（1.6.x 至今，Vanguard 完整性扫描仍会踢对局，issue #644） | **对局中还原**（Bullet #100）：游戏报告数据加载后几秒还回去（§4.3） |
 | 「已加载」信号 | 无（等游戏退出） | LCU `/liveclientdata/allgamedata`（`allPlayers` 非空且 `gameTime>0`/`GameStart` 事件），对应 Bullet 的 `has_entered_game` |

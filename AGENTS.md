@@ -206,9 +206,12 @@
   `load-skin-data.ts` 也跳过 `checkSkinNames` 扫描。`.check.json` 记下 `backend`：
   wadalign 生成的包切回 LTK 时按「旧包」重新生成，注入前也会被 `builtForOtherBackend` 拦下。
 - **放置缓存/对象索引（`plans.py`、`objindex.py`）没移植**：只影响速度，不影响结果。
-- **地图 ID**：注入发生在选人界面，那时还不知道地图。注入器按 `[11, 12, null]` 的阶梯
-  构建（召唤峡谷 → 嚎哭深渊 → 不知道地图）。地图 ID 只影响「借哪张地图的
-  `_events.bnk` 槽」和地图 WAD 的文件；借错了顶多少个音效，不会写坏。
+- **地图 ID**：注入时从 LCU 读当前对局的地图（`gameData.queue.mapId`，`setMapIdSource` 注入）优先按它建；
+  读不到（大厅/没开局/未连接）才退回 `[11, 12, null]` 阶梯（召唤峡谷 → 嚎哭深渊 → 不知道地图）。
+  地图 ID 只影响「借哪张地图的 `_events.bnk` 槽」和地图 WAD 的文件；借错了顶多少个音效，不会写坏。
+  **游戏只加载这一局正在打的图的 WAD**（Rose `mods.py`："Another map's WADs are not loaded in this game"），
+  所以按别的图建、借进那张图的音效 bank 不会被加载，技能音效就没了——海克斯大乱斗（内部代号 KIWI，
+  queueId 2400/3270，地图 12）以前硬编码先按召唤峡谷 11 建，进这张图音效就听不到（2026-12-20 修）。
 - **zstd 帧差异**：Node 的 zstd 与 Python `zstandard` 压出来的帧长度略有不同
   （抽样 −80…+8694 B）。正确性只要求「解压回来等于目标 + 校验和命中」，
   对拍比的是解压后的字节，不是槽字节。新包在槽预算临界处选槽可能与 Rose 分叉。

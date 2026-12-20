@@ -82,6 +82,9 @@ export class WadAlignInjector {
   private liveRestore: LiveRestoreWatcher | null = null;
   /** 「游戏是否已报告数据加载」的探针（LCU live client data），由 initLcu 注入 */
   private liveProbe: (() => Promise<boolean>) | null = null;
+  /** 「当前对局地图」的来源（LCU gameflow 的 queue.mapId），由 initLcu 注入；
+   *  读不到（大厅/没开局/未连接）时注入器退回阶梯猜测地图 */
+  private mapIdSource: (() => Promise<number | null>) | null = null;
 
   constructor() {
     this.applied = this.store.applied();
@@ -91,6 +94,11 @@ export class WadAlignInjector {
    *  没注入时对局中还原只靠兜底计时（游戏进程出现 3 分钟后还原）。 */
   setLiveRestoreProbe(probe: (() => Promise<boolean>) | null): void {
     this.liveProbe = probe;
+  }
+
+  /** 注入「当前对局地图」的来源（LCU queue.mapId）。见 applySkins 里的地图阶梯。 */
+  setMapIdSource(source: (() => Promise<number | null>) | null): void {
+    this.mapIdSource = source;
   }
 
   /** 补丁是否已经写进游戏 WAD */
@@ -126,10 +134,21 @@ export class WadAlignInjector {
       }
       let patch;
       try {
-        // 地图未知（注入发生在选人界面）：先按召唤峡谷(11)建，放不下再试嚎哭深渊(12)，
-        // 最后才按「不知道地图」建（会跳过借地图槽的 bank）。地图 ID 只影响
-        // 「借哪张地图的 _events.bnk 槽」和地图 WAD 的文件，借错了顶多少个音效，不会写坏。
-        for (const mapId of [11, 12, null] as Array<number | null>) {
+        // 地图：注入发生在选人界面。能读到当前对局的地图（LCU queue.mapId）就优先按它建——
+        // 音效 bank 塞不进英雄 WAD 时要借「正在打的这张图」的 _events.bnk 槽，而游戏只加载
+        // 这张图的 WAD；按别的图建，借出去的 bank 不在这张图里，技能音效就没了（海克斯大乱斗
+        // 是地图 12，之前硬编码先按召唤峡谷 11 建，借的槽在 Map11 里，进这张图就听不到音效）。
+        // 读不到地图（大厅/没开局/未连接）就退回阶梯：召唤峡谷(11) → 嚎哭深渊(12) → 不知道
+        // 地图（跳过借地图槽的 bank）。地图 ID 只影响借哪张图的槽和地图 WAD 的文件，借错了
+        // 顶多少个音效，不会写坏。
+        const source = this.mapIdSource;
+        const knownMap = source ? await source().catch(() => null) : null;
+        const ladder: Array<number | null> = [];
+        if (typeof knownMap === 'number' && knownMap > 0) ladder.push(knownMap);
+        for (const fallback of [11, 12, null] as Array<number | null>) {
+          if (!ladder.includes(fallback)) ladder.push(fallback);
+        }
+        for (const mapId of ladder) {
           patch = buildPatch(skins.map((s) => s.archive), finalDir, mapId, { mods: createModsAdapter() });
           if (patch !== null) break;
         }
