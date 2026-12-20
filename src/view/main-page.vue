@@ -80,6 +80,20 @@
     </button>
   </div>
 
+  <!-- LCU 连接状态（始终显示：游戏里应用皮肤、识别英雄都依赖 LCU） -->
+  <div
+    class="lcu-status"
+    :class="lcuState ? 'lcu-on' : 'lcu-off'"
+    :title="
+      lcuState
+        ? 'LCU 已连接：英雄联盟客户端在线'
+        : 'LCU 未连接：请先启动英雄联盟客户端，否则游戏里应用皮肤、识别英雄都不生效'
+    "
+  >
+    <span class="lcu-dot"></span>
+    <span class="lcu-text">{{ lcuState ? 'LCU 已连接' : 'LCU 未连接' }}</span>
+  </div>
+
   <!-- 多游戏路径选择 -->
   <a-modal
     v-model:open="clientModalOpen"
@@ -116,7 +130,7 @@
     f_stopLeagueOfLegends,
   } from '@/utils/business';
 
-  const { heroId, heros, heroAlias, heroIdAliasMap } = useGlobalState();
+  const { heroId, heros, heroAlias, heroIdAliasMap, lcuState } = useGlobalState();
   const router = useRouter();
 
   // ===================== 启动/停止英雄联盟 =====================
@@ -591,6 +605,51 @@
   .launch-icon {
     display: inline-flex;
     font-size: 14px;
+  }
+
+  /* LCU 连接状态指示（左下角，始终可见；和启动按钮同一水平线） */
+  .lcu-status {
+    position: fixed;
+    bottom: 28px;
+    left: 16px;
+    z-index: 999;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px;
+    font-size: 13px;
+    font-weight: 600;
+    border-radius: 8px;
+    border: 1px solid #27313b;
+    background: #1a2332;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    cursor: default;
+    user-select: none;
+  }
+
+  .lcu-dot {
+    flex-shrink: 0;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+  }
+
+  .lcu-on {
+    color: #86d47c;
+
+    .lcu-dot {
+      background: #4caf50;
+      box-shadow: 0 0 6px rgba(76, 175, 80, 0.8);
+    }
+  }
+
+  .lcu-off {
+    color: #e08a8a;
+
+    .lcu-dot {
+      background: #e05252;
+      box-shadow: 0 0 6px rgba(224, 82, 82, 0.8);
+    }
   }
 
   /* 首页右上角入口按钮组 */
