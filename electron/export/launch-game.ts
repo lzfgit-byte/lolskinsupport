@@ -9,6 +9,8 @@
  *
  * 停止（stopLeagueOfLegends，2026-12-20 加）：游戏 + Riot 客户端一起关，但顺序是
  * 「先关游戏本体 → 确认游戏进程已退出 → 再关 Riot 客户端」（用户要求）。
+ * 2026-12-27 修：现行客户端是多进程（LeagueClient/LeagueClientUx/Riot Client），旧名单
+ * 只有 League of Legends.exe / RClient.exe，杀不到真正持有窗口的进程——窗口留着关不掉。
  */
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -132,35 +134,65 @@ const isProcessRunning = (imageName: string): Promise<boolean> => {
   });
 };
 
+// ===================== 进程名单（停止 / 运行检测共用） =====================
+
 /**
- * 判断“英雄联盟是否已启动”：只要 Riot 客户端（RiotClientServices.exe）已打开，
- * 或游戏本体（League of Legends.exe）正在运行，即视为已启动。
- * 用于在主界面隐藏“英雄联盟，启动！”按钮。
+ * 游戏本体（League of Legends）进程。
+ * 现行版本客户端是多进程结构（2026-12-27 实测 16.24）：
+ *   - LeagueClient.exe        客户端主进程
+ *   - LeagueClientUx.exe      客户端 UI —— 任务栏上那个「League of Legends」窗口就是它
+ *   - LeagueClientUxRender.exe  UI 渲染/辅助进程
+ *   - LeagueCrashHandler64.exe 崩溃上报
+ *   - League of Legends.exe   对局内进程（在 Game 子目录）
+ * 旧名 League of Legends (TM) Client.exe 一并保留。
+ */
+const GAME_PROCESSES = [
+  'LeagueClient.exe',
+  'LeagueClientUx.exe',
+  'LeagueClientUxRender.exe',
+  'LeagueCrashHandler64.exe',
+  'League of Legends.exe',
+  'League of Legends (TM) Client.exe',
+];
+
+/**
+ * Riot 客户端进程。
+ * 现行 UI 是 Electron 的「Riot Client.exe」（带空格！），不是旧名 RClient.exe；
+ * 它和 LeagueClient.exe 都是 RiotClientServices.exe 的子进程，而 Windows 杀父进程
+ * 不会带死子进程（会被孤儿化、窗口留着），所以必须逐个点名 + taskkill /T。
+ */
+const RIOT_CLIENT_PROCESSES = [
+  'RiotClientServices.exe',
+  'Riot Client.exe',
+  'RiotClientCrashHandler.exe',
+  'RClient.exe',
+];
+
+/**
+ * 判断“英雄联盟是否已启动”：游戏本体或 Riot 客户端任一进程在跑即视为已启动
+ * （决定主界面显示「停止」还是「启动」）。
  */
 export const isGameRunning = async (): Promise<boolean> => {
-  const [clientRunning, gameRunning] = await Promise.all([
-    isProcessRunning('RiotClientServices.exe'),
-    isProcessRunning('League of Legends.exe'),
-  ]);
-  return clientRunning || gameRunning;
+  const results = await Promise.all(
+    [...GAME_PROCESSES, ...RIOT_CLIENT_PROCESSES].map((name) => isProcessRunning(name))
+  );
+  return results.some(Boolean);
 };
 
 // ===================== 停止英雄联盟 =====================
-
-/** 游戏本体进程（现行名与旧名，和 wadalign 注入器的 GAME_EXECUTABLES 一致） */
-const GAME_PROCESSES = ['League of Legends.exe', 'League of Legends (TM) Client.exe'];
-/** Riot 客户端进程（含新版客户端界面；没在跑的会被下面的检查直接跳过） */
-const RIOT_CLIENT_PROCESSES = ['RiotClientServices.exe', 'RClient.exe', 'RiotClientCrashHandler.exe'];
 
 /** 强杀后等进程退出的轮询确认；taskkill /F 通常即时生效，这里只是兜底 */
 const PROCESS_GONE_TIMEOUT_MS = 10_000;
 const PROCESS_GONE_POLL_MS = 300;
 
-/** 按镜像名强杀；返回它是否真的在跑（没跑就什么都不做） */
+/**
+ * 按镜像名强杀（/T 连子进程一起杀）；返回它是否真的在跑（没跑就什么都不做）。
+ * /T 很关键：客户端 UI 是主服务的子进程，只杀父进程会把它孤儿化、窗口留着。
+ */
 const killImageName = async (imageName: string): Promise<boolean> => {
   if (!(await isProcessRunning(imageName))) return false;
   await new Promise<void>((resolve) => {
-    execFile('taskkill', ['/F', '/IM', imageName], { windowsHide: true }, () => resolve());
+    execFile('taskkill', ['/F', '/T', '/IM', imageName], { windowsHide: true }, () => resolve());
   });
   return true;
 };
