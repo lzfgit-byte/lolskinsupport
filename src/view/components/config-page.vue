@@ -32,6 +32,26 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
               </a-tooltip>
             </div>
             <div class="config-row">
+              <span class="config-label">游戏文件：</span>
+              <span class="config-value">把写进游戏 WAD 的皮肤还原成原始字节</span>
+              <div class="config-actions">
+                <a-button
+                  size="small"
+                  :loading="restoreGameFilesLoading"
+                  @click="handleRestoreGameFiles"
+                >
+                  立即还原游戏文件
+                </a-button>
+                <a-tooltip
+                  placement="bottom"
+                  title="把游戏目录下被改过的 WAD 还原成原始字节。本局已加载的皮肤在内存里、不受影响；
+游戏占着文件时这次还原不会完成，对局中还原监视会继续重试。还原过程写在日志页里。"
+                >
+                  <span class="config-hint">?</span>
+                </a-tooltip>
+              </div>
+            </div>
+            <div class="config-row">
               <span class="config-label">皮肤存储路径：</span>
               <span class="config-value">{{ skinPath }}</span>
               <div class="config-actions">
@@ -292,6 +312,42 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
             <a-button size="small" @click="testSlideWin">测试侧边弹窗</a-button>
             <a-button size="small" @click="testNotify">测试通知</a-button>
           </a-space>
+          <div
+            style="border: 1px solid #e5e5e5; border-radius: 6px; padding: 12px; margin-top: 12px"
+          >
+            <h3 style="margin: 0 0 8px">清理缓存</h3>
+            <div style="font-size: 12px; color: #999; margin-bottom: 8px">
+              缓存全是纯派生物（皮肤 WAD 索引解压、海克斯评级表、offsets、诊断日志），
+              清完下次用到会自动重抓 / 重解压；已生效的皮肤和设置不受影响。
+            </div>
+            <div v-if="cacheInfo">
+              <div style="margin-bottom: 4px">
+                目录：<code style="word-break: break-all">{{ cacheInfo.dir }}</code>
+              </div>
+              <div
+                v-for="section in cacheInfo.sections"
+                :key="section.name"
+                style="font-size: 12px"
+              >
+                {{ section.name }}：{{ section.files }} 个文件 / {{ formatBytes(section.bytes) }}
+              </div>
+              <div style="margin-top: 4px">
+                合计 {{ cacheInfo.files }} 个文件 / {{ formatBytes(cacheInfo.bytes) }}
+              </div>
+            </div>
+            <div v-else style="font-size: 12px">正在统计缓存目录…</div>
+            <a-space style="margin-top: 8px">
+              <a-button size="small" @click="refreshCacheInfo">刷新</a-button>
+              <a-button
+                size="small"
+                danger
+                :disabled="!cacheInfo?.exists || cacheInfo?.files === 0"
+                @click="cacheCleanupModalOpen = true"
+              >
+                清理缓存
+              </a-button>
+            </a-space>
+          </div>
         </a-tab-pane>
         <a-tab-pane key="locale" tab="语言自动修复">
           <div style="border: 1px solid #e5e5e5; border-radius: 6px; padding: 12px">
@@ -421,10 +477,31 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
     </div>
     <div v-else class="clear-skins-body">正在统计皮肤目录…</div>
   </a-modal>
+  <!-- 清理缓存确认：同「一键清理所有皮肤」模式，页面内 a-modal -->
+  <a-modal
+    v-model:open="cacheCleanupModalOpen"
+    title="清理缓存"
+    ok-text="清理"
+    cancel-text="取消"
+    :ok-button-props="{ danger: true, loading: cacheCleanupLoading }"
+    @ok="handleClearCache"
+  >
+    <div v-if="cacheInfo" class="clear-skins-body">
+      <p>目录：<code style="word-break: break-all">{{ cacheInfo.dir }}</code></p>
+      <p>合计 {{ cacheInfo.files }} 个文件（{{ formatBytes(cacheInfo.bytes) }}）：</p>
+      <ul class="clear-skins-list">
+        <li v-for="section in cacheInfo.sections" :key="section.name">
+          {{ section.name }}：{{ section.files }} 个文件 / {{ formatBytes(section.bytes) }}
+        </li>
+      </ul>
+      <p>全是纯派生物，清完下次用到会自动重抓 / 重解压；已生效的皮肤和设置不受影响。</p>
+    </div>
+    <div v-else class="clear-skins-body">正在统计缓存目录…</div>
+  </a-modal>
 </template>
 <script setup lang="ts">
   import { useRoute } from 'vue-router';
-  import { message } from 'ant-design-vue';
+  import { message, Modal } from 'ant-design-vue';
   import { computed, onMounted, ref } from 'vue';
   import {
     GAME_PATH,
@@ -444,11 +521,13 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
   import {
     f_checkCanAutoConfirm,
     f_clearAllSkins,
+    f_clearSkinCache,
     f_confirmChoseSkin,
     f_detectLocaleConfigFile,
     f_getGamePath,
     f_getLocaleCodes,
     f_getLocaleWatcherState,
+    f_getSkinCacheInfo,
     f_getSkinCleanupInfo,
     f_getSkinDefaultSuffix,
     f_getSkinSyncState,
@@ -462,6 +541,7 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
     f_removePath,
     f_requestHtmlByWindows,
     f_request_string_get,
+    f_restoreGameFilesNow,
     f_selectPathOrFile,
     f_setConfig,
     f_setInjectionBackend,
@@ -796,6 +876,29 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
     injectionBackend.value = await f_setInjectionBackend(value);
     message.success('注入方式已保存，下一次注入生效');
   };
+  // ===================== 立即还原游戏文件（wadalign 主动还原） =====================
+  const restoreGameFilesLoading = ref(false);
+  const handleRestoreGameFiles = () => {
+    Modal.confirm({
+      title: '立即还原游戏文件',
+      content: `把 ${gamePath.value || '游戏目录'} 下被改过的 WAD 还原成原始字节。本局已加载的皮肤在内存里、不受影响；游戏占着文件时这次还原不会完成，对局中还原监视会继续重试。`,
+      okText: '还原',
+      cancelText: '取消',
+      async onOk() {
+        restoreGameFilesLoading.value = true;
+        try {
+          const result = await f_restoreGameFilesNow();
+          if (result.ok) {
+            message.success('游戏文件已还原成原始字节');
+          } else {
+            message.warning(result.error || '还原未完成');
+          }
+        } finally {
+          restoreGameFilesLoading.value = false;
+        }
+      },
+    });
+  };
   // ===================== 语言自动修复 =====================
   const localeWatcherState = ref<any>(null);
   const localeWatcherEnabled = ref(false);
@@ -922,11 +1025,30 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
     recommendBlitz.value = settings.blitz ?? null;
     message.success('数据源已保存，对局中立即生效');
   };
+  // ===================== 清理缓存（纯派生物，清完下次用到自动重抓/重解压） =====================
+  const cacheInfo = ref<any>(null);
+  const cacheCleanupModalOpen = ref(false);
+  const cacheCleanupLoading = ref(false);
+  const refreshCacheInfo = async () => {
+    cacheInfo.value = await f_getSkinCacheInfo();
+  };
+  const handleClearCache = async () => {
+    cacheCleanupLoading.value = true;
+    try {
+      await f_clearSkinCache();
+      // 成功/失败提示由主进程统一弹（MessageUtil，和「一键清理所有皮肤」同一套）
+      cacheCleanupModalOpen.value = false;
+      await refreshCacheInfo();
+    } finally {
+      cacheCleanupLoading.value = false;
+    }
+  };
   watchEffect(() => {
     if (drawerOpen.value) {
       refreshLocaleWatcher();
       refreshSkinSync();
       refreshRecommend();
+      refreshCacheInfo();
     }
   });
   onMounted(async () => {

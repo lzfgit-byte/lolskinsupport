@@ -22,8 +22,10 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { configPath, defaultGamePath, tempPath } from '../const';
+import { LogMsgUtil } from '../utils/message';
 import { readJsonConfig } from '../utils/json-config';
 import { GameFilesPatched, buildLog, buildPatch } from '../wadalign/build';
+import { wadalignDebugLog } from '../wadalign/debug';
 import { LiveRestoreWatcher } from '../wadalign/live-restore';
 import { createModsAdapter } from '../wadalign/mods';
 import { PatchStore } from '../wadalign/patch-store';
@@ -58,6 +60,21 @@ const isProcessRunning = (imageName: string): Promise<boolean> =>
       resolve(false);
     }
   });
+
+/** 诊断日志：软件日志页 + 落盘 %TEMP%\lol-skin-cache\wadalign\debug.log。
+ *  2026-12-29 加落盘（上一次 Vanguard 完整性违规排查时磁盘上零线索）；
+ *  同日按用户要求补日志页一份——还原/注入的生命周期在日志抽屉里要看得见。 */
+const logWadalign = (message: string): void => {
+  buildLog.info(message);
+  wadalignDebugLog(message);
+  LogMsgUtil.sendLogMsg(`[注入][wadalign] ${message}`);
+};
+
+const warnWadalign = (message: string): void => {
+  buildLog.warn(message);
+  wadalignDebugLog(message);
+  LogMsgUtil.sendLogMsg(`[注入][wadalign] ${message}`);
+};
 
 /** 游戏本体是否在跑（看的是游戏进程，不是英雄联盟客户端） */
 export const isGameProcessRunning = async (): Promise<boolean> => {
@@ -171,6 +188,7 @@ export class WadAlignInjector {
       this.store.apply(patch, { lockTimeoutMs: 5000 });
       this.applied = true;
       this.armLiveRestore(finalDir);
+      logWadalign(`补丁已写进游戏 WAD（${skins.length} 个皮肤包）；武装对局中还原监视`);
       return { ok: true };
     } catch (error) {
       return { ok: false, error: (error as Error)?.message ?? String(error) };
@@ -188,20 +206,23 @@ export class WadAlignInjector {
       hasEnteredGame: this.liveProbe ?? undefined,
       restore: async () => {
         try {
+          // 局内会按重试间隔反复试：被游戏占着时别把主线程堵 10 秒（3 秒足够判断
+          // 「还占着」；游戏退出后没占用，open 立刻成功）
           const ok = this.store.restore({
-            lockTimeoutMs: 10000,
+            lockTimeoutMs: 3000,
             ...(finalDir ? { finalDir } : {}),
           });
           this.applied = this.store.applied();
+          logWadalign(ok ? '对局中还原：全部还原完成' : '对局中还原：还有 WAD 没还原（被占用），会继续重试');
           return ok;
         } catch (error) {
           // 游戏还占着文件：记录还在，停止注入/下次启动时会再试
           this.applied = this.store.applied();
-          buildLog.warn(`对局中还原出错：${(error as Error)?.message ?? String(error)}`);
+          warnWadalign(`对局中还原出错：${(error as Error)?.message ?? String(error)}`);
           return false;
         }
       },
-      log: (message) => buildLog.info(message),
+      log: (message) => logWadalign(message),
     });
     this.liveRestore.arm();
   }
@@ -213,13 +234,47 @@ export class WadAlignInjector {
     const finalDir = wadFinalDir();
     try {
       if (this.store.applied()) {
+        logWadalign('停止注入：现在还原游戏 WAD');
         this.store.restore({ lockTimeoutMs: 5000, ...(finalDir ? { finalDir } : {}) });
       }
-      this.applied = false;
+      // 还原没完成（被占用）时记录还在：以记录为准，别把状态位错报成「没生效」
+      this.applied = this.store.applied();
     } catch (error) {
       // 还原失败时记录还在，下次启动继续
-      console.warn('[WADALIGN] 还原失败：', error);
+      warnWadalign(`还原失败（记录留着，下次启动继续）：${(error as Error)?.message ?? String(error)}`);
       this.applied = this.store.applied();
+    }
+  }
+
+  /**
+   * 设置页「立即还原游戏文件」：马上把改过的 WAD 还回原始字节。
+   * 没还原完（游戏占着文件）时记录保留、对局中还原监视照旧重试，返回 ok=false。
+   */
+  async restoreNow(): Promise<{ ok: boolean; applied: boolean; error?: string }> {
+    if (!this.store.applied()) {
+      return { ok: false, applied: false, error: '当前没有生效的补丁，不用还原' };
+    }
+    try {
+      const finalDir = wadFinalDir();
+      const ok = this.store.restore({ lockTimeoutMs: 5000, ...(finalDir ? { finalDir } : {}) });
+      this.applied = this.store.applied();
+      if (ok) {
+        this.liveRestore?.cancel();
+        this.liveRestore = null;
+        logWadalign('手动还原完成：游戏 WAD 已回到原始字节');
+        return { ok: true, applied: false };
+      }
+      logWadalign('手动还原未完成：游戏还占着文件，记录保留，对局中还原监视会继续重试');
+      return {
+        ok: false,
+        applied: true,
+        error: '游戏还占着文件，这次没还原完；对局中还原会继续重试（或稍后再点一次）',
+      };
+    } catch (error) {
+      this.applied = this.store.applied();
+      const message = (error as Error)?.message ?? String(error);
+      warnWadalign(`手动还原出错：${message}`);
+      return { ok: false, applied: this.applied, error: message };
     }
   }
 
@@ -246,14 +301,19 @@ export class WadAlignInjector {
       return;
     }
     if (await isGameProcessRunning()) {
+      // 补丁还生效、游戏在跑（上次退出时没还原）：补武装对局中还原监视，
+      // 否则这一局整局带着补丁，Vanguard 又会报完整性违规
+      logWadalign('启动恢复：补丁仍生效且游戏在跑，补武装对局中还原监视');
+      this.armLiveRestore(wadFinalDir());
       this.applied = true;
       return;
     }
     try {
       this.store.restore({ lockTimeoutMs: 5000, ...(wadFinalDir() ? { finalDir: wadFinalDir()! } : {}) });
       this.applied = this.store.applied();
+      logWadalign(this.applied ? '启动恢复：还原未完成（被占用），记录留着' : '启动恢复：已把上次留下的补丁还原');
     } catch (error) {
-      console.warn('[WADALIGN] 启动恢复失败：', error);
+      warnWadalign(`启动恢复失败：${(error as Error)?.message ?? String(error)}`);
       this.applied = true;
     }
   }

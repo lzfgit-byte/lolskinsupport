@@ -99,7 +99,7 @@
   `wad-index.ts` 的做法是拿 `hashes.game.txt` 里的皮肤 bin 索引 × WAD chunk 表求交集。
 - 英雄 WAD 不用 `wad-extract.exe` 全解开（144 MB → 503 MB 落盘）。定向解包只要几十 KB，
   查不到就回退全量解包。
-- 缓存都在 `%TEMP%\lol-skin-cache\`（纯派生物，别挪到用户数据目录）。
+- 缓存都在 `%TEMP%\lol-skin-cache\`（纯派生物，别挪到用户数据目录）；设置页「其他」有「清理缓存」（预览 + 按顶层条目分组统计 + 页面内确认弹窗；清完下次用到自动重抓/重解压，纯函数在 `electron/utils/cache-cleanup.ts`，测试 `npm run cache:test`）。
 - 测试：`npm run ritobin:test`、`npm run wadindex:test`。
 
 ## 五、工具环境与自动构建（2026-11-19）
@@ -221,8 +221,8 @@
   `initLcu` 里注入探针；`allPlayers` 非空且 `gameTime>0`/`GameStart` 事件，对应 Bullet 的
   `has_entered_game`）后 5 秒把原始字节还回去，兜底 3 分钟。背景：2026-12-16 起 Vanguard
   完整性扫描会把整局带补丁的 WAD 踢出对局（退出码 `0x1B6E`）；Rose 1.6.x 还没修（issue #644）。
-  还原失败不丢记录，一局结束的 `stop()` 是幂等兜底。已知缺口：断线重连皮肤不回来（同 Bullet）。
-  测试：`wadalign:test` 里的 `live-restore`（假时钟 8 组场景）。
+  还原失败不丢记录，一局结束的 `stop()` 是幂等兜底。已知缺口：断线重连皮肤不回来（同 Bullet）。**2026-12-29 修（Vanguard 完整性违规实测）**：以前还原失败一次就 `break`、留给 `stop()`/下次启动收尾——补丁整局留在盘上（Vanguard 报完整性违规），退出重连后客户端加载到带补丁的 WAD、皮肤「还在」。现在失败按 `RESTORE_RETRY_MS`（30 秒）重试：局内按这个节奏再来、游戏退出后没在跑时也按这个节奏再来，直到成功或取消；探针卡死（LCU 请求不返回）超过 10 秒当「没进入」并弃用探针（`PROBE_TIMEOUT_MS`），兜底计时照走；启动恢复时补丁仍生效且游戏在跑则补武装对局中还原监视；全链路（武装/触发/还原结果）落盘 `%TEMP%\lol-skin-cache\wadalign\debug.log`、软件日志页同步一份（`[注入][wadalign]` 前缀；以前只进构建窗口，关掉就没线索）；设置页「皮肤设置」加「立即还原游戏文件」按钮（主动还原 `restoreNow()`：没还原完——游戏占着文件——时记录保留、对局中还原监视继续重试）。
+  测试：`wadalign:test` 里的 `live-restore`（假时钟 9 组场景）。
 
 - 测试：`npm run wadalign:test`（xxh3 / xxh3-align / propbin / bintree / textures /
   patch-store / live-restore / native-buffer / mods 对拍 / 真实包端到端）。对拍基准是 Rose 的 Python 实现：

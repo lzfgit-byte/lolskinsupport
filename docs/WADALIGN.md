@@ -32,7 +32,7 @@
 | 谁改游戏 | LTK Manager 的 patcher（外部进程，运行时挂钩） | 本程序，直接写 `.wad.client` |
 | 依赖 | 本机必须装 LTK Manager + `ltf` 桥 | 无（纯 Node） |
 | 写入时机 | 启动游戏时由 patcher 加载 | 点「使用皮肤」/「载入全部」时写盘 |
-| 还原时机 | 停止 patcher | **对局中**：游戏报告数据加载后几秒（兜底：停止注入 / 退出 / 下次启动，§4.3） |
+| 还原时机 | 停止 patcher | **对局中**：游戏报告数据加载后几秒；失败按 30 秒重试（兜底：停止注入 / 退出 / 下次启动，§4.3） |
 | 失败影响 | patcher 不启动，游戏原样 | 槽字节原样还原；记录留着下次还 |
 | 支持范围 | 皮肤、地图、字体、GameData… | **只皮肤包**（§9） |
 
@@ -195,6 +195,7 @@ if (!decompress(solved).equals(payload)) throw new FitError(`${key}: aligned chu
 | 点「使用皮肤」（单个） | `applySkins([skin])` | `export/index.ts: injectSkin` |
 | 「加载所有皮肤」按钮（皮肤使用页） | `applySkins(skins)` 合成**一份**补丁 | `export/index.ts: loadSkins` |
 | 点「停止注入」 | `stop()` → 还原 | `shoutDownModTools` |
+| 设置页「立即还原游戏文件」（2026-12-29 加） | `restoreNow()` → 马上还原；没还原完（被占用）记录保留、监视器继续重试 | `export/wadalign-injector.ts` + 设置页「皮肤设置」按钮 |
 | **游戏报告数据加载完成**（对局中） | 几秒后把原始字节还回去（**主还原路径**，§4.3） | `wadalign/live-restore.ts`（`initLcu` 注入探针） |
 | 一局结束（`EndOfGame` / `PreEndOfGame` / `WaitingForStats`） | `stop()` → 还原（兜底，幂等） | `http/connect-league-legends.ts` |
 | 程序退出 | `shutdown()`：游戏在跑就不动，留给下次启动 | `export/shutdown.ts` |
@@ -202,6 +203,9 @@ if (!decompress(solved).equals(payload)) throw new FitError(`${key}: aligned chu
 
 状态指示灯（`notify-mod-tools-connect`）取两个后端的并集：`ltfInjector.isRunning() || wadAlignInjector.isRunning()`。
 对局中还原完成后补丁已不在盘上，指示灯会灭（皮肤仍在内存里生效到本局结束）。
+注入/还原的生命周期（武装 / 触发 / 每次还原结果 / 手动还原）同时写三处：页面日志抽屉
+（`[注入][wadalign]` 前缀，`LogMsgUtil`）、构建窗口（`buildLog`）、落盘
+`%TEMP%\lol-skin-cache\wadalign\debug.log`（2026-12-29 按用户要求补的日志页一份）。
 
 ### 4.2 崩溃、被杀、断电
 
@@ -235,8 +239,15 @@ if (!decompress(solved).equals(payload)) throw new FitError(`${key}: aligned chu
 3. 报告完成后**再等 5 秒**（加载屏刚结束游戏可能还在做收尾读取），把原始字节还回去；
 4. 兜底：等不到报告（LCU 没连上等）就在游戏进程出现 **3 分钟**后直接还原；
    游戏没报告就提前退出（加载页崩溃/直接关掉）则立刻还原；
-5. 还原失败（游戏占着文件）不丢记录、不空转重试，由一局结束的 `stop()`（幂等兜底）
-   或下次启动的 `recoverAtStartup()` 收尾。
+5. 还原失败（游戏占着文件 / 探针抛异常）不丢记录：**按 `RESTORE_RETRY_MS`（30 秒）
+   重试**——局内按这个节奏再来，游戏退出后没在跑时也按这个节奏再来，直到成功或取消。
+   一局结束的 `stop()`（幂等）与下次启动的 `recoverAtStartup()` 仍是兜底。
+   **2026-12-29 修**：以前失败一次就放弃（`break`），留给 `stop()`/下次启动收尾——
+   实测补丁整局留在盘上（Vanguard 完整性违规），退出重连后客户端加载到带补丁的 WAD，
+   皮肤「还在」。探针卡死（LCU 请求不返回）也会把兜底计时停掉：现在超过 10 秒当
+   「没进入」并弃用探针（`PROBE_TIMEOUT_MS`），兜底照走。启动恢复时若补丁仍生效且
+   游戏在跑（上次退出没还原），补武装对局中还原监视。全链路（武装 / 触发 / 还原结果）
+   落盘 `%TEMP%\lol-skin-cache\wadalign\debug.log`——以前日志只进页面抽屉，关掉就没了。
 
 **效果**：皮肤在对局加载时被读进内存，磁盘文件在对局开始几秒内回到原始字节——
 Vanguard 对局剩余时间的扫描看到的都是游戏自己的文件。附带的好处：**对局进行中关掉
@@ -524,7 +535,7 @@ npm run wadalign:test
 | `propbin` / `bintree` | 64 个 fixture、713 个对象，与 Python 逐字节一致（`全部通过`） |
 | `textures` | **12 checks / 0 failures** |
 | `patch-store` | **5 checks / 0 failures**（写入 / 还原 / 中断 / 记录丢失） |
-| `live-restore` | **8 组场景 / 0 failures**（完整路径 / 兜底 / 无探针 / 游戏提前退出 / 取消 / 重新 arm / 还原失败 / 抛异常，假时钟） |
+| `live-restore` | **9 组场景 / 0 failures**（完整路径 / 兜底 / 无探针 / 游戏提前退出 / 取消 / 重新 arm / 失败按重试间隔重试到成功 / 抛异常重试 / 探针卡死兜底照走，假时钟） |
 
 最后全量运行（2026-12-10）：`EXIT=0`。
 2026-12-20（加对局中还原后）：`live-restore`、`patch-store`、`native-buffer` 全过；
@@ -626,6 +637,7 @@ npm run wadalign:test
 | `its GameData cannot be applied` | 包带 GameData 编辑 | 用 LTK |
 | `no unused Global.wad.client slot fits …` | Global 槽借光了 | 这个包 left out；用 LTK |
 | `still holds a patch (slot at N)` | 上次补丁没还原（记录丢了） | 客户端「修复游戏」；或删掉状态目录后修复 |
+| Vanguard 完整性违规 / 退出重连皮肤还在（2026-12-29 实测） | 对局中还原失败一次就放弃，补丁留在盘上 | 已修（§4.3 第 5 条：失败按 30 秒重试到成功）；原因看 `%TEMP%\lol-skin-cache\wadalign\debug.log` |
 | `the slot at N no longer holds the game's own bytes` | 游戏更新过 WAD | 等游戏更新完再试；必要时修复 |
 | `left out <包名>: Argument must be a Buffer` | 打包后某个依赖把 `global.Buffer` 换成了 polyfill，和 zlib/adm-zip 的原生 Buffer 混用 | 已修：wadalign 各模块显式 `import { Buffer } from 'node:buffer'`（`native-buffer.test.mjs` 回归） |
 | `a patch is already applied: restore it first` | 上一份补丁还没撤 | 点「停止注入」，或重启程序触发恢复 |

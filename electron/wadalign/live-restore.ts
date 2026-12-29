@@ -39,6 +39,16 @@ export const RESTORE_DELAY_MS = 5000;
  *  fallback」）。取 3 分钟：正常对局加载远快于此，比它长不会误伤慢机器。 */
 export const FALLBACK_RESTORE_MS = 180_000;
 
+/** 一次还原没成功（游戏占着文件 / 抛异常）后的重试间隔：局内按这个节奏再试，
+ *  游戏退出后没在跑时也按这个节奏再试——补丁绝不能留到「下次启动」才还
+ *  （2026-12-29 实测踩过：局内还原失败一次就 break，玩家退出重连后客户端
+ *  加载到带补丁的 WAD，Vanguard 报完整性违规、皮肤还在）。 */
+export const RESTORE_RETRY_MS = 30_000;
+
+/** 探针卡死上限：hasEnteredGame 超过这么久不返回就当本轮「没进入」，
+ *  并把探针标记为坏掉（之后不再调），保证兜底计时继续走。 */
+export const PROBE_TIMEOUT_MS = 10_000;
+
 export interface LiveRestoreDeps {
   /** 游戏本体（League of Legends.exe）是否在跑 */
   isGameRunning: () => Promise<boolean>;
@@ -63,6 +73,8 @@ export class LiveRestoreWatcher {
   private cancelled = false;
   private restored = false;
   private gameSeenAt: number | null = null;
+  /** 探针是否已卡死过一次（坏掉后不再调，避免每轮都等满超时） */
+  private probeDead = false;
   private settledResolve: (() => void) | null = null;
   private settled = new Promise<void>((resolve) => {
     this.settledResolve = resolve;
@@ -126,14 +138,60 @@ export class LiveRestoreWatcher {
     return (this.deps.sleep ?? defaultSleep)(ms);
   }
 
+  /** 查询失败/抛异常时保守当「在跑」：宁可晚点还原，别在游戏占着文件时硬写 */
+  private async safeIsGameRunning(): Promise<boolean> {
+    try {
+      return await this.deps.isGameRunning();
+    } catch {
+      return true;
+    }
+  }
+
+  /** 探针抛异常当「没进入」；卡死超过 PROBE_TIMEOUT_MS 也当「没进入」且标记探针坏掉。
+   *  超时定时器带引用（unref 的话别的挂起都没有时进程直接退出、超时不触发），
+   *  探针先返回就 clearTimeout，不拖进程退出。 */
+  private async safeHasEnteredGame(): Promise<boolean> {
+    const probe = this.deps.hasEnteredGame;
+    if (!probe || this.probeDead) {
+      return false;
+    }
+    let timer: NodeJS.Timeout | null = null;
+    const guard = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => {
+        this.probeDead = true;
+        this.log('LCU 探针卡死超时；之后只靠兜底计时还原');
+        resolve(false);
+      }, PROBE_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([probe(), guard]);
+    } catch {
+      return false;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   private now(): number {
     return (this.deps.now ?? (() => Date.now()))();
   }
 
   private async run(gen: number): Promise<void> {
     try {
+      /** 上一次还原失败后的下次重试时刻（Infinity = 还没失败过） */
+      let retryAfter = Infinity;
       while (gen === this.generation && !this.cancelled && !this.restored) {
-        if (!(await this.deps.isGameRunning())) {
+        if (!(await this.safeIsGameRunning())) {
+          if (this.gameSeenAt !== null) {
+            // 游戏见过且现在退出了：无论之前触发过没有都该还原了；没成功就按
+            // 重试间隔再试（占用/杀软），别把补丁留到下次启动
+            await this.finish();
+            if (this.restored) {
+              break;
+            }
+            await this.sleep(RESTORE_RETRY_MS);
+            continue;
+          }
           // 还没开局：继续等（选人/排队可能很久，补丁先带着）
           await this.sleep(GAME_PROCESS_POLL_MS);
           continue;
@@ -147,13 +205,23 @@ export class LiveRestoreWatcher {
         const deadline = this.gameSeenAt + FALLBACK_RESTORE_MS;
         let reached = false;
         while (gen === this.generation && !this.cancelled && !this.restored) {
-          if (!(await this.deps.isGameRunning())) {
+          if (!(await this.safeIsGameRunning())) {
             // 游戏没报告数据加载就退出了（加载页崩溃/直接关掉）：现在还原正合适
             this.log('游戏已退出且未报告数据加载；现在把原始文件还回去');
             reached = true;
             break;
           }
-          if (this.deps.hasEnteredGame && (await this.deps.hasEnteredGame())) {
+          if (retryAfter !== Infinity) {
+            // 已经失败过：只按重试间隔再来，不被 deadline/探针带着每轮空转
+            if (this.now() < retryAfter) {
+              await this.sleep(LIVE_DATA_POLL_MS);
+              continue;
+            }
+            this.log('上一次还原未完成，按重试间隔再试一次（局内）');
+            reached = true;
+            break;
+          }
+          if (await this.safeHasEnteredGame()) {
             this.log('游戏已报告数据加载完成；几秒后把原始文件还回去');
             await this.sleep(RESTORE_DELAY_MS);
             reached = true;
@@ -168,9 +236,11 @@ export class LiveRestoreWatcher {
         }
         if (!reached) continue; // 被取消或换代
         await this.finish();
-        // 还原没完成（游戏占着文件等）：记录还在，停止注入/下次启动时会重试，
-        // 这里不再空转重试
-        if (!this.restored) break;
+        // 没完成：不再 break——回到外层循环，局内按 retryAfter 节奏重试、
+        // 游戏退出后再试，直到成功或取消（停止注入/换皮肤/退出时 cancel）
+        if (!this.restored) {
+          retryAfter = this.now() + RESTORE_RETRY_MS;
+        }
       }
     } finally {
       // 只有当前代的任务才结算当前的 settled（旧任务别动新 promise）
@@ -185,8 +255,8 @@ export class LiveRestoreWatcher {
         this.restored = true;
         this.log('对局中还原完成：游戏文件已回到原始字节（all_restored=true）');
       } else {
-        // 游戏还占着文件：记录还在，停止注入/下次启动时会再试（PatchStore 语义）
-        this.log('对局中还原未完成；记录保留，停止注入或下次启动时会重试');
+        // 游戏还占着文件：记录还在，按重试间隔继续试（外层循环），停止注入也会再试
+        this.log('对局中还原未完成；记录保留，按重试间隔继续重试');
       }
     } catch (error) {
       this.log(`对局中还原出错：${(error as Error)?.message ?? String(error)}；记录保留，稍后重试`);

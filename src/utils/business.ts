@@ -271,6 +271,16 @@ export const f_clearAllSkins = async (options?: { disableSync?: boolean }) => {
   return executeFunction('clearAllSkins', options);
 };
 /**
+ * export const getSkinCacheInfo = async () => { ... } / clearSkinCache
+ * 缓存清理（%TEMP%\lol-skin-cache，纯派生物）：预览与清空
+ */
+export const f_getSkinCacheInfo = async (): Promise<any> => {
+  return executeFunction('getSkinCacheInfo');
+};
+export const f_clearSkinCache = async (): Promise<any> => {
+  return executeFunction('clearSkinCache');
+};
+/**
  * export const getSkinImage = (skinId: string) => {
  */
 export const f_getSkinImage = async (skinId: string) => {
@@ -379,6 +389,17 @@ export const f_launchLeagueOfLegendsAt = async (clientPath: string) => {
 /** export const isGameRunning = async () => {} */
 export const f_isGameRunning = async (): Promise<boolean> => {
   return executeFunction('isGameRunning');
+};
+/**
+ * wadalign：立即把改过的游戏 WAD 还回原始字节（设置页「立即还原游戏文件」）。
+ * 还原没完成（游戏占着文件）时 ok=false、记录保留，对局中还原监视会继续重试。
+ */
+export const f_restoreGameFilesNow = async (): Promise<{
+  ok: boolean;
+  applied: boolean;
+  error?: string;
+}> => {
+  return executeFunction('restoreGameFilesNow');
 };
 /** export const stopLeagueOfLegends = async () => {} */
 export const f_stopLeagueOfLegends = async (): Promise<{

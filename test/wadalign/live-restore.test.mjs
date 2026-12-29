@@ -3,6 +3,8 @@
  *
  * 对应 Bullet #100（6ead3be）的时机语义：补丁写入后盯着游戏进程；游戏报告数据
  * 加载完成几秒后把原始字节还回去；等不到报告就走兜底；游戏提前退出就立刻还。
+ * 2026-12-29 加：还原失败不再放弃——局内按 RESTORE_RETRY_MS 重试、游戏退出后
+ * 也重试到成功（实测踩过：失败一次就 break，补丁留到下次启动才还）。
  * 全程假时钟（sleep 只推进时钟并跑场景钩子），不碰游戏目录、不碰用户数据目录。
  */
 import assert from 'node:assert/strict';
@@ -18,10 +20,13 @@ const {
   LIVE_DATA_POLL_MS,
   RESTORE_DELAY_MS,
   FALLBACK_RESTORE_MS,
+  RESTORE_RETRY_MS,
+  PROBE_TIMEOUT_MS,
 } = await load('live-restore.mjs');
 
 assert.ok(GAME_PROCESS_POLL_MS > 0 && LIVE_DATA_POLL_MS > 0);
 assert.ok(RESTORE_DELAY_MS > 0 && FALLBACK_RESTORE_MS > RESTORE_DELAY_MS);
+assert.ok(RESTORE_RETRY_MS > 0 && PROBE_TIMEOUT_MS > 0);
 
 /** 假时钟 harness：sleep 推进时钟并执行场景钩子；restore 记录调用次数与时刻 */
 function harness(opts = {}) {
@@ -31,6 +36,8 @@ function harness(opts = {}) {
     gameRunning: !!opts.gameRunning,
     entered: !!opts.entered,
     restoreCalls: 0,
+    /** 每次 restore 调用的假时钟时刻（看重试间隔用） */
+    restoreClocks: [],
     restoreResult: opts.restoreResult ?? true,
     logs: [],
     enteredAt: null,
@@ -42,6 +49,7 @@ function harness(opts = {}) {
     hasEnteredGame: opts.noProbe ? undefined : async () => state.entered,
     restore: async () => {
       state.restoreCalls += 1;
+      state.restoreClocks.push(clock);
       state.clockAtRestore = clock;
       return state.restoreResult;
     },
@@ -189,36 +197,67 @@ const check = (name, fn) => {
   });
 }
 
-// 7. 还原失败（游戏占着文件）：不空转重试，记录留给停止注入/下次启动
+// 7. 还原失败（游戏占着文件）：不放弃——局内按重试间隔再来，直到成功
 {
   const h = harness({ gameRunning: true, restoreResult: false });
   const watcher = new LiveRestoreWatcher(h.deps);
+  // 重试几轮后文件释放、还原成功
+  h.state.onSleep = ({ sleeps }) => {
+    if (sleeps === 200) h.state.restoreResult = true;
+  };
   watcher.arm();
   await watcher.whenSettled();
-  check('还原失败时停止监视（不无限重试）', () => {
-    assert.equal(h.state.restoreCalls, 1);
-    assert.ok(!watcher.isRestored());
-    assert.ok(h.getSleeps() <= FALLBACK_RESTORE_MS / LIVE_DATA_POLL_MS + 2, '不应在失败后继续轮询');
+  check('还原失败时按重试间隔重试到成功', () => {
+    assert.ok(h.state.restoreClocks.length >= 2, `至少重试过一次（实际 ${h.state.restoreClocks.length} 次）`);
+    assert.ok(watcher.isRestored());
+    for (let i = 1; i < h.state.restoreClocks.length; i++) {
+      assert.ok(
+        h.state.restoreClocks[i] - h.state.restoreClocks[i - 1] >= RESTORE_RETRY_MS,
+        `相邻两次重试至少隔 ${RESTORE_RETRY_MS} ms（实际 ${h.state.restoreClocks[i] - h.state.restoreClocks[i - 1]}）`
+      );
+    }
     assert.ok(h.state.logs.some((m) => m.includes('未完成')));
+    assert.ok(h.state.logs.some((m) => m.includes('all_restored=true')));
   });
 }
 
-// 8. 还原抛异常：同样收尾，不当成还原成功
+// 8. 还原抛异常：同样重试，不当成还原成功；取消后收尾
 {
   const h = harness({ gameRunning: true });
   const watcher = new LiveRestoreWatcher({
     ...h.deps,
     restore: async () => {
       h.state.restoreCalls += 1;
+      h.state.restoreClocks.push(h.getClock());
       throw new Error('WadLocked');
     },
   });
+  h.state.onSleep = ({ sleeps }) => {
+    if (sleeps === 200) watcher.cancel();
+  };
   watcher.arm();
   await watcher.whenSettled();
-  check('还原抛异常时收尾且不算成功', () => {
-    assert.equal(h.state.restoreCalls, 1);
+  check('还原抛异常时重试且不算成功', () => {
+    assert.ok(h.state.restoreClocks.length >= 2, `至少重试过一次（实际 ${h.state.restoreClocks.length} 次）`);
     assert.ok(!watcher.isRestored());
     assert.ok(h.state.logs.some((m) => m.includes('出错')));
+  });
+}
+
+// 9. 探针卡死（LCU 请求不返回）：超时当「没进入」并弃用探针，兜底照走
+{
+  const h = harness({ gameRunning: true });
+  const watcher = new LiveRestoreWatcher({
+    ...h.deps,
+    hasEnteredGame: () => new Promise(() => {}), // 永远不返回
+  });
+  watcher.arm();
+  await watcher.whenSettled();
+  check('探针卡死时兜底还原仍然发生', () => {
+    assert.equal(h.state.restoreCalls, 1);
+    assert.ok(watcher.isRestored());
+    assert.ok(h.getClock() >= FALLBACK_RESTORE_MS, `兜底应在 ${FALLBACK_RESTORE_MS} ms 后（实际 ${h.getClock()}）`);
+    assert.ok(h.state.logs.some((m) => m.includes('探针卡死')));
   });
 }
 

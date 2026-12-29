@@ -36,6 +36,7 @@ import { patchJsonConfig, readJsonConfig } from '../utils/json-config';
 import { isManagedToolsPath, resolveToolsDir } from '../utils/tools-path';
 import { isUnderDir, removeFilesUnder } from '../utils/skin-archive';
 import { clearSkinOutput, formatBytes, inspectSkinOutput } from '../utils/skin-cleanup';
+import { cacheRootDir, clearCache, inspectCache } from '../utils/cache-cleanup';
 import {
   loadSkinData,
   loadSkinDataByFile,
@@ -514,6 +515,10 @@ export const loadSkin = async (heroId: string, skinId: string, skinImage: string
   return injectSkin(heroId, skinId, skinImage, true);
 };
 
+/** 设置页「立即还原游戏文件」：马上把改过的游戏 WAD 还回原始字节（wadalign）。
+ *  还原没完成（游戏占着文件）时记录保留、对局中还原监视照旧重试 */
+export const restoreGameFilesNow = () => wadAlignInjector.restoreNow();
+
 /** 只注入，不记录（原来「构建 overlay」的位置，现在没有中间 overlay 了） */
 export const mkOverlay = async (heroId: string, skinId: string, skinImage: string) => {
   return injectSkin(heroId, skinId, skinImage, false);
@@ -916,6 +921,38 @@ export const clearAllSkins = async (options?: { disableSync?: boolean }) => {
   MessageUtil.success(summary);
   LogMsgUtil.sendLogMsg(`[清理皮肤] ${summary}`);
   return { ...cleared, canceled: false };
+};
+
+/**
+ * 「清理缓存」的预览数据：缓存根目录、文件数、体积、按顶层条目分组。
+ * 页面用它渲染自己的确认弹窗（和「一键清理所有皮肤」同一个 a-modal 模式）。
+ */
+export const getSkinCacheInfo = async () => inspectCache(cacheRootDir());
+
+/**
+ * 清理缓存：删除缓存根目录（%TEMP%\lol-skin-cache）下的全部内容。
+ * 里面全是纯派生物（皮肤 WAD 索引解压、海克斯评级表、offsets、诊断日志），
+ * 清完下次用到自动重抓/重解压；不碰用户数据目录。
+ */
+export const clearSkinCache = async () => {
+  const dir = cacheRootDir();
+  const info = await inspectCache(dir);
+  if (!info.exists) {
+    MessageUtil.info(`缓存目录不存在，不需要清理：${dir}`);
+    return { ok: true, removed: false, files: 0, bytes: 0 };
+  }
+  LogMsgUtil.sendLogMsg(`[清理缓存] 开始删除 ${dir}（${info.files} 个文件）`);
+  const cleared = await clearCache(dir);
+  if (!cleared.ok) {
+    const error = cleared.error || '未知错误';
+    MessageUtil.error(`清理失败：${error}`);
+    LogMsgUtil.sendLogMsg(`[清理缓存] 失败：${error}`);
+    return cleared;
+  }
+  const summary = `已清理缓存：${cleared.files} 个文件（${formatBytes(cleared.bytes)}）`;
+  MessageUtil.success(summary);
+  LogMsgUtil.sendLogMsg(`[清理缓存] ${summary}`);
+  return cleared;
 };
 
 export const shoutDownModTools = async () => {
