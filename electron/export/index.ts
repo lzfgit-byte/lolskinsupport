@@ -70,6 +70,8 @@ export * from './locale-watcher';
 export * from './launch-game';
 export * from './lol-data';
 export * from './match-history';
+// 海克斯大乱斗推荐覆盖层（IPC 名称要和这里导出的函数名一致）
+export * from './recommend';
 export * from './remote-cache';
 export * from '../utils/screenshot-config';
 

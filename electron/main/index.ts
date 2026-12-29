@@ -16,6 +16,7 @@ import { wadAlignInjector } from '../export/wadalign-injector';
 import { ensureToolsConfigured } from '../export/tools-env';
 import { isShutdownFinished, shutdown } from '../export/shutdown';
 import { startSkinSyncMonitor } from '../export/skin-sync';
+import { recommendService } from '../recommend/service';
 // 启动服务
 let win: BrowserWindow | null = null;
 const url = process.env.VITE_DEV_SERVER_URL;
@@ -43,6 +44,12 @@ async function quitAfterCleanup(): Promise<void> {
     await shutdown();
   } catch (error) {
     console.warn('[EXIT] 退出清理失败:', error);
+  }
+  // 推荐覆盖层是独立窗口，跟着主流程一起关
+  try {
+    recommendService.dispose();
+  } catch (error) {
+    console.warn('[EXIT] 关闭推荐覆盖层失败:', error);
   }
   closeAllowed = true;
   if (win && !win.isDestroyed()) {
@@ -111,6 +118,8 @@ app.whenReady().then(async () => {
   } catch (error) {
     console.warn('[WADALIGN] 启动恢复失败:', error);
   }
+  // 海克斯大乱斗推荐覆盖层：盯对局流程、拉每英雄评级、显示覆盖层（见 recommend/service.ts）
+  recommendService.init();
   // 皮肤自动同步：按设置定时检查 LeagueSkins 清单，有变化就下载
   startSkinSyncMonitor();
 });

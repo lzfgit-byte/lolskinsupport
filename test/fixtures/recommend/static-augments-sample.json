@@ -1,0 +1,101 @@
+{
+ "1001": {
+  "description": "在承受或造成伤害时获得层数。每8层，获得<scaleAF>适应之力</scaleAF>、<scaleArmor>护甲</scaleArmor>、<scaleMR>魔法抗性</scaleMR>、<attention>体型</attention>和<status>韧性</status>。",
+  "displayName": "泰坦的坚决",
+  "enabled": true,
+  "iconLarge": "iamthejuggernaut_large.png",
+  "iconLargeHash": "bfd2af9c6987224b",
+  "iconSmall": "iamthejuggernaut_small.png",
+  "id": 1001,
+  "name": "ARAM_ImTheJuggernaut",
+  "rarity": 2,
+  "spellDataValues": {
+   "MaxLevel": 2,
+   "Stack_Duration": 6,
+   "StacksPerHit": 1,
+   "Stacks_Max": 8
+  },
+  "tooltip": "在造成或承受英雄伤害时为你提供1层持续6秒的<keyword>战神附体</keyword>。每8层<keyword>战神附体</keyword>，你获得<attention>25–75适应之力</attention>、<scaleArmor>5–10护甲</scaleArmor>、<scaleMR>5–10魔法抗性</scaleMR>、<attention>10%体型</attention>和<status>8%韧性</status>。<br><br><rules>你拥有的层数越多，层数就衰减得越快。<br>最大战神附体等级：?</rules>"
+ },
+ "1002": {
+  "description": "获得<scaleBonus>100装备急速</scaleBonus>(相当于50%装备冷却缩减)。<br><br><rules>装备急速可缩减所有装备技能的冷却时间%i:cooldown%。</rules>",
+  "displayName": "尖端发明家",
+  "enabled": true,
+  "iconLarge": "apexinventor_large.png",
+  "iconLargeHash": "b86faf6390309ccb",
+  "iconSmall": "apexinventor_small.png",
+  "id": 1002,
+  "name": "ARAM_ApexInventor",
+  "rarity": 1,
+  "spellDataValues": {
+   "ItemHaste": 100,
+   "TooltipCDR": 50
+  },
+  "tooltip": "获得<scaleBonus>100装备急速</scaleBonus>(相当于50%装备冷却缩减)。<br><br><rules>装备急速可缩减所有装备技能的冷却时间%i:cooldown%。</rules>"
+ },
+ "1004": {
+  "description": "获得提升过的技能伤害、<healing>治疗效果</healing>、<shield>护盾</shield>和<scaleAbilityHaste>技能急速</scaleAbilityHaste>，但你<keywordMajor>不能使用你的终极技能</keywordMajor>。",
+  "displayName": "回归基本功",
+  "enabled": true,
+  "iconLarge": "backtobasics_large.png",
+  "iconLargeHash": "cab82eefad0951f8",
+  "iconSmall": "backtobasics_small.png",
+  "id": 1004,
+  "name": "ARAM_BacktoBasics",
+  "rarity": 2,
+  "spellDataValues": {
+   "DamageAmp": 0.3499999940395355,
+   "Haste": 70,
+   "HealingAmp": 0.3499999940395355,
+   "ShieldingAmp": 0.3499999940395355
+  },
+  "tooltip": "你的终极技能已被封印。获得35%技能伤害、<healing>治疗效果</healing>、<shield>护盾</shield>和<scaleAbilityHaste>70技能急速</scaleAbilityHaste>。"
+ },
+ "1006": {
+  "description": "获得<spellName>利刃华尔兹</spellName>作为一个召唤师技能。",
+  "displayName": "利刃华尔兹",
+  "enabled": true,
+  "iconLarge": "bladewaltz_large.png",
+  "iconLargeHash": "2a54e6db2a78640c",
+  "iconSmall": "bladewaltz_small.png",
+  "id": 1006,
+  "name": "ARAM_BladeWaltz",
+  "rarity": 2,
+  "spellDataValues": {
+   "TotalHits": 8
+  },
+  "tooltip": "让你进入不可被选取状态，在此期间对敌人进行突进并造成30–150 (+10% %i:scaleAD%) (+6% %i:scaleAP%)伤害8次(造成50%附带伤害)。"
+ },
+ "1011": {
+  "description": "施放你的<attention>终极技能</attention>会使你进入短时间的<keywordMajor>免疫伤害</keywordMajor>状态。",
+  "displayName": "你摸不到",
+  "enabled": true,
+  "iconLarge": "canttouchthis_large.png",
+  "iconLargeHash": "7c6c62668377726d",
+  "iconSmall": "canttouchthis_small.png",
+  "id": 1011,
+  "name": "ARAM_CantTouchThis",
+  "rarity": 2,
+  "spellDataValues": {
+   "Cooldown": 8,
+   "InvulnDuration": 2
+  },
+  "tooltip": "施放你的<attention>终极技能</attention>会使你进入持续2秒的的<status>免疫伤害</status>状态(8秒冷却时间)。"
+ },
+ "1013": {
+  "description": "获得<scaleHealth>1500生命值</scaleHealth>，但你造成的伤害降低10%。",
+  "displayName": "星界躯体",
+  "enabled": true,
+  "iconLarge": "celestialbody_large.png",
+  "iconLargeHash": "5ba92480ca142f00",
+  "iconSmall": "celestialbody_small.png",
+  "id": 1013,
+  "name": "ARAM_CelestialBody",
+  "rarity": 1,
+  "spellDataValues": {
+   "DamageReduction": 0.10000000149011612,
+   "Health": 1500
+  },
+  "tooltip": "获得<scaleHealth>1500生命值</scaleHealth>，但你造成的伤害降低10%。"
+ }
+}

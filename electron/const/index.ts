@@ -61,6 +61,22 @@ export const RIOT_CLIENT_PATH = 'RIOT_CLIENT_PATH';
 export const INJECTION_BACKEND = 'INJECTION_BACKEND';
 export type InjectionBackend = 'wadalign' | 'ltk';
 export const defaultInjectionBackend: InjectionBackend = 'wadalign';
+/**
+ * 海克斯大乱斗推荐覆盖层（electron/recommend/）：
+ * - RECOMMEND_ENABLED：总开关（默认开）；
+ * - RECOMMEND_SOURCE：数据源 auto（官方优先、无则回退 Blitz）/ official / blitz；
+ * - RECOMMEND_RENDERER：渲染器 auto（优先 Blitz DLL、失败回退自己的覆盖层）/ blitz / overlay；
+ * - RECOMMEND_OVERLAY_POS：覆盖层窗口位置 {x, y}（拖动后自动记住）。
+ */
+export const RECOMMEND_ENABLED = 'RECOMMEND_ENABLED';
+export const defaultRecommendEnabled = true;
+export const RECOMMEND_SOURCE = 'RECOMMEND_SOURCE';
+export type RecommendSourceSetting = 'auto' | 'official' | 'blitz';
+export const defaultRecommendSource: RecommendSourceSetting = 'auto';
+export const RECOMMEND_RENDERER = 'RECOMMEND_RENDERER';
+export type RecommendRendererSetting = 'auto' | 'blitz' | 'overlay';
+export const defaultRecommendRenderer: RecommendRendererSetting = 'auto';
+export const RECOMMEND_OVERLAY_POS = 'RECOMMEND_OVERLAY_POS';
 export let IS_USE_COMMAND = false;
 export const setUseCommand = (flag: boolean) => {
   IS_USE_COMMAND = flag;

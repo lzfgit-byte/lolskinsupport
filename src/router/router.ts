@@ -35,6 +35,14 @@ export const staticRoutes: RouterType[] = [
     showInMenu: true,
     component: () => import('@/view/skin-in-use/skin-in-use-page.vue'),
   },
+  {
+    // 海克斯大乱斗推荐覆盖层：独立透明窗口加载这个路由（见 electron/recommend/service.ts）
+    path: '/recommend-overlay',
+    name: 'recommendOverlay',
+    aliasZH: '推荐覆盖层',
+    showInMenu: false,
+    component: () => import('@/view/recommend-overlay/overlay-page.vue'),
+  },
 ];
 
 const router = createRouter({
