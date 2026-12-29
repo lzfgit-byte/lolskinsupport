@@ -3,7 +3,8 @@
  * 运行：npm run recommend:test
  *
  * 覆盖：评级映射、KIWI 队列识别、Blitz 响应解析（真实抓取的夹具）、
- * 本地缓存（读写/损坏/过期）、数据源合并策略（auto 回退、强制源、失败兜底）。
+ * 官方源 kevxo HTML 解析（真实抓取的夹具）、本地缓存（读写/损坏/过期）、
+ * 数据源合并策略（auto 回退、强制源、失败兜底）。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,18 +16,27 @@ import {
   championCachePath,
   isFresh,
   readCachedChampion,
-  writeCachedChampion
+  kevxoChampionCachePath,
+  readCachedKevxoChampion,
+  writeCachedChampion,
+  writeCachedKevxoChampion
 } from './.tmp/recommend/store.mjs';
 import {
   BLITZ_OBJECTS_BASE,
   DEFAULT_MAX_AGE_MS,
   fetchBlitzChampionTiers,
+  fetchKevxoChampionTiers,
   loadChampionTiers
 } from './.tmp/recommend/sources.mjs';
+import { KEVXO_BASE, parseKevxoChampionHtml } from './.tmp/recommend/kevxo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixturePath = path.join(here, 'fixtures', 'recommend', 'blitz-champion-3.json');
 const fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf-8'));
+const kevxoHtml = fs.readFileSync(
+  path.join(here, 'fixtures', 'recommend', 'kevxo-champion-4.html'),
+  'utf-8'
+);
 const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'recommend-test-'));
 
 // ===== 1. 评级映射（tier 1-5 → S/A/B/C/D，与 Blitz 的 tier 图标一致） =====
@@ -115,35 +125,72 @@ assert.ok(isFresh({ cachedAt: now }, now, DEFAULT_MAX_AGE_MS));
 assert.ok(!isFresh({ cachedAt: now - DEFAULT_MAX_AGE_MS - 1 }, now, DEFAULT_MAX_AGE_MS));
 
 // ===== 5. 数据源合并策略 =====
-// auto：官方当前无数据 → 走 Blitz；首次抓网并写缓存，二次命中新鲜缓存不再抓网
+// auto：官方源（kevxo）404 → 回退 Blitz；Blitz 首次抓网并写缓存，二次命中新鲜缓存不再抓网
 let calls = 0;
 const countingFetch = async (url) => {
   calls++;
+  if (url.startsWith(KEVXO_BASE)) {
+    return { ok: false, status: 404, json: async () => ({}), text: async () => '' };
+  }
   assert.ok(url.startsWith(BLITZ_OBJECTS_BASE));
   return { ok: true, status: 200, json: async () => fixture };
 };
 const dirAuto = tmpDir();
 const first = await loadChampionTiers(3, 'auto', { fetchImpl: countingFetch, cacheDir: dirAuto });
-assert.equal(calls, 1);
+assert.equal(calls, 2); // 官方源 404 + Blitz 抓取
 assert.equal(first.fromCache, false);
 assert.equal(first.source, 'blitz');
 const second = await loadChampionTiers(3, 'auto', { fetchImpl: countingFetch, cacheDir: dirAuto });
-assert.equal(calls, 1); // 缓存新鲜，没再发请求
+assert.equal(calls, 3); // 官方源又试了一次（404、无缓存），Blitz 命中缓存
 assert.equal(second.fromCache, true);
 assert.equal(second.source, 'blitz');
 
-// 强制 official：当前官方无评级数据 → null，且不碰 Blitz
+// 强制 official + 官方源 404 → null，且不碰 Blitz
 const dirOfficial = tmpDir();
+const before404 = calls;
 assert.equal(
   await loadChampionTiers(3, 'official', { fetchImpl: countingFetch, cacheDir: dirOfficial }),
   null
 );
-assert.equal(calls, 1);
+assert.equal(calls - before404, 1); // 只抓了官方源
 
-// 强制 blitz：绕过缓存目录里的旧数据直接抓
+// 强制 official：官方源有数据 → 直接用并写独立缓存；二次命中缓存不再抓网
+let officialCalls = 0;
+const kevxoOkFetch = async () => {
+  officialCalls++;
+  return { ok: true, status: 200, json: async () => ({}), text: async () => kevxoHtml };
+};
+const dirOfficialKevxo = tmpDir();
+const official = await loadChampionTiers(3, 'official', {
+  fetchImpl: kevxoOkFetch,
+  cacheDir: dirOfficialKevxo
+});
+assert.equal(officialCalls, 1);
+assert.equal(official.source, 'official');
+assert.equal(official.fromCache, false);
+assert.equal(official.patch, ''); // 版本留给游戏进程版本推导
+const officialCached = await loadChampionTiers(3, 'official', {
+  fetchImpl: kevxoOkFetch,
+  cacheDir: dirOfficialKevxo
+});
+assert.equal(officialCalls, 1); // 缓存新鲜，没再发请求
+assert.equal(officialCached.fromCache, true);
+assert.equal(officialCached.source, 'official');
+
+// auto：官方源有数据时直接用，不碰 Blitz
+const dirAutoKevxo = tmpDir();
+const fromAutoKevxo = await loadChampionTiers(3, 'auto', {
+  fetchImpl: kevxoOkFetch,
+  cacheDir: dirAutoKevxo
+});
+assert.equal(fromAutoKevxo.source, 'official');
+assert.equal(fromAutoKevxo.fromCache, false);
+
+// 强制 blitz：不读官方源的缓存，直接抓 Blitz
 const dirBlitz = tmpDir();
+const beforeBlitz = calls;
 const blitzForced = await loadChampionTiers(3, 'blitz', { fetchImpl: countingFetch, cacheDir: dirBlitz });
-assert.equal(calls, 2);
+assert.equal(calls - beforeBlitz, 1); // 只抓了 Blitz（没碰官方源）
 assert.equal(blitzForced.fromCache, false);
 
 // Blitz 抓取失败 → 回退过期缓存
@@ -170,7 +217,75 @@ await assert.rejects(() =>
   loadChampionTiers(8, 'blitz', { fetchImpl: failingFetch, cacheDir: tmpDir() })
 );
 
-// ===== 6. Blitz flatbuffers 消息（往返一致，线格式与 Blitz 相同） =====
+// ===== 6. 官方源（kevxo）解析与缓存 =====
+// 真实夹具：英雄 4（崔斯特）「全部海克斯」表 —— 131 条：S 29 / A 36 / B 32 / C 34
+const parsedKevxo = parseKevxoChampionHtml(kevxoHtml);
+assert.ok(parsedKevxo);
+assert.ok(Object.keys(parsedKevxo.augments).length >= 100);
+// 评级字母 → tier 映射（S=1…D=5，与 Blitz 一致）
+assert.equal(parsedKevxo.augments[2062].tier, 1); // 回响施放 S
+assert.equal(parsedKevxo.augments[2062].grade, 'S');
+assert.equal(parsedKevxo.augments[3075].tier, 1); // 反冲 S
+assert.equal(parsedKevxo.augments[1133].tier, 2); // 魔法飞弹 A
+assert.equal(parsedKevxo.augments[2087].tier, 3); // 大法师 B
+assert.equal(parsedKevxo.augments[1225].tier, 4); // 双刀流 C
+assert.equal(parsedKevxo.dt, '2026-12-28');
+// 无表 / 表里没有可识别的行 → null（让上层回退 Blitz）
+assert.equal(parseKevxoChampionHtml('<html><body>什么都没有</body></html>'), null);
+assert.equal(
+  parseKevxoChampionHtml(
+    '<table class="data-table augment-table"><tbody><tr><td>没有评级</td></tr></tbody></table>'
+  ),
+  null
+);
+// 合成行：D → tier 5
+const miniKevxoHtml =
+  '<table class="data-table augment-table"><tbody><tr>' +
+  '<td><span class="grade grade-D">D</span></td>' +
+  '<td><a class="augment-name" href="/augments/999/?champion=4">合成</a></td>' +
+  '<td class="description">合成行</td><td class="muted">0.10%</td>' +
+  '</tr></tbody></table>' +
+  '<p class="source-note">数据来源：腾讯 101 数据站 · 国服公开统计 · 2026-12-28。</p>';
+const parsedMini = parseKevxoChampionHtml(miniKevxoHtml);
+assert.equal(parsedMini.augments[999].tier, 5);
+assert.equal(parsedMini.augments[999].grade, 'D');
+// fetch：HTTP 错误 → 抛错（上层回退缓存/Blitz）；页面没表 → null；正常 → ChampionRecommend
+const kevxo404Fetch = async () => ({ ok: false, status: 404, json: async () => ({}), text: async () => '' });
+await assert.rejects(() => fetchKevxoChampionTiers(4, { fetchImpl: kevxo404Fetch }));
+const kevxoEmptyFetch = async () => ({ ok: true, status: 200, json: async () => ({}), text: async () => '<html></html>' });
+assert.equal(await fetchKevxoChampionTiers(4, { fetchImpl: kevxoEmptyFetch }), null);
+const kevxoRecommend = await fetchKevxoChampionTiers(4, { fetchImpl: kevxoOkFetch });
+assert.equal(kevxoRecommend.source, 'official');
+assert.equal(kevxoRecommend.championId, 4);
+assert.equal(kevxoRecommend.augments[2062].grade, 'S');
+assert.deepEqual(kevxoRecommend.items, {}); // 装备没有按 itemID 的评级表；DLL 的 KIWI 分支不用装备
+assert.deepEqual(kevxoRecommend.weapons, []);
+// 缓存：写独立文件 kevxo-champion-<id>.json，不碰 Blitz 的缓存文件
+const kevxoDir = tmpDir();
+await writeCachedKevxoChampion(kevxoDir, 4, kevxoRecommend);
+const kevxoCached = await readCachedKevxoChampion(kevxoDir, 4);
+assert.equal(kevxoCached.payload.source, 'official');
+assert.equal(fs.existsSync(championCachePath(kevxoDir, 4)), false);
+// 损坏文件 → null（不抛）
+fs.writeFileSync(kevxoChampionCachePath(kevxoDir, 5), '{broken json');
+assert.equal(await readCachedKevxoChampion(kevxoDir, 5), null);
+// 官方源抓取失败 → 回退过期的官方缓存（不抛）
+const dirKevxoStale = tmpDir();
+await writeCachedKevxoChampion(dirKevxoStale, 4, kevxoRecommend);
+const kevxoStaleFile = kevxoChampionCachePath(dirKevxoStale, 4);
+const rawKevxo = JSON.parse(fs.readFileSync(kevxoStaleFile, 'utf-8'));
+rawKevxo.cachedAt = now - 24 * 60 * 60 * 1000; // 改成过期
+fs.writeFileSync(kevxoStaleFile, JSON.stringify(rawKevxo));
+const kevxoStale = await loadChampionTiers(4, 'official', {
+  fetchImpl: kevxo404Fetch,
+  cacheDir: dirKevxoStale,
+  maxAgeMs: 60 * 1000
+});
+assert.ok(kevxoStale);
+assert.equal(kevxoStale.fromCache, true);
+assert.equal(kevxoStale.augments[2062].grade, 'S');
+
+// ===== 7. Blitz flatbuffers 消息（往返一致，线格式与 Blitz 相同） =====
 const {
   generateOverlaySettings,
   generateJson,
@@ -204,7 +319,7 @@ assert.equal(withRes.gameResolutionY, 1080);
 // 没拿到分辨率时字段被跳过（value==defaultValue），DLL 回退 schema 默认 0
 assert.equal(parseArenaAugmentsSettings(generateOverlaySettings('1001', true)).gameResolutionX, null);
 
-// ===== 7. KIWI payload 构造（真实夹具：英雄 3 评级 × 真实静态海克斯表） =====
+// ===== 8. KIWI payload 构造（真实夹具：英雄 3 评级 × 真实静态海克斯表） =====
 const { buildKiwiAugmentsPayload, iconBaseName } = await import('./.tmp/recommend/blitz-payload.mjs');
 const staticFixture = JSON.parse(
   fs.readFileSync(path.join(here, 'fixtures', 'recommend', 'static-augments-sample.json'), 'utf-8')
@@ -236,7 +351,7 @@ assert.equal(iconBaseName('iamthejuggernaut_large.png'), 'iamthejuggernaut_large
 assert.equal(iconBaseName('Icon_Stat_x.dds'), 'x');
 assert.equal(iconBaseName('no_extension'), null);
 
-// ===== 8. offsets 版本表与文件选择 =====
+// ===== 9. offsets 版本表与文件选择 =====
 const { OFFSETS_BASE_URL, fetchOffsetsForVersion, pickOffsetsEntry } = await import(
   './.tmp/recommend/blitz-offsets.mjs'
 );
@@ -307,7 +422,7 @@ const staleOffsets = await fetchOffsetsForVersion('16.24.846.9498', {
 });
 assert.deepEqual(staleOffsets, offsetsFixture);
 
-// ===== 9. 静态海克斯数据（语言回退 + 缓存兜底） =====
+// ===== 10. 静态海克斯数据（语言回退 + 缓存兜底） =====
 const {
   FALLBACK_LOCALE,
   STATIC_AUGMENTS_BASE,

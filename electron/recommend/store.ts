@@ -18,18 +18,19 @@ export const defaultRecommendCacheDir = (): string =>
 export const championCachePath = (dir: string, championId: number): string =>
   path.join(dir, `blitz-champion-${championId}.json`);
 
+/** 某英雄的官方源（kevxo）缓存文件路径；与 Blitz 分开，互不遮蔽 */
+export const kevxoChampionCachePath = (dir: string, championId: number): string =>
+  path.join(dir, `kevxo-champion-${championId}.json`);
+
 export interface CachedChampion {
   payload: ChampionRecommend;
   cachedAt: number;
 }
 
-/** 读缓存；文件不存在 / 损坏都返回 null */
-export const readCachedChampion = async (
-  dir: string,
-  championId: number
-): Promise<CachedChampion | null> => {
+/** 读指定文件的缓存；文件不存在 / 损坏都返回 null */
+const readCachedChampionAt = async (file: string): Promise<CachedChampion | null> => {
   try {
-    const text = await fs.readFile(championCachePath(dir, championId), 'utf-8');
+    const text = await fs.readFile(file, 'utf-8');
     const parsed = JSON.parse(text) as CachedChampion;
     if (!parsed || typeof parsed !== 'object' || !parsed.payload || typeof parsed.cachedAt !== 'number') {
       return null;
@@ -40,19 +41,30 @@ export const readCachedChampion = async (
   }
 };
 
-/** 写缓存：先写 .tmp 再改名，避免留下半个文件（与 json-config 同一做法） */
-export const writeCachedChampion = async (
-  dir: string,
-  championId: number,
-  payload: ChampionRecommend
-): Promise<void> => {
-  await fs.mkdir(dir, { recursive: true });
-  const file = championCachePath(dir, championId);
+/** 写缓存到指定文件：先写 .tmp 再改名，避免留下半个文件（与 json-config 同一做法） */
+const writeCachedChampionAt = async (file: string, payload: ChampionRecommend): Promise<void> => {
+  await fs.mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.tmp`;
   const cached: CachedChampion = { payload, cachedAt: Date.now() };
   await fs.writeFile(temp, JSON.stringify(cached), 'utf-8');
   await fs.rename(temp, file);
 };
+
+/** 读 Blitz 缓存；文件不存在 / 损坏都返回 null */
+export const readCachedChampion = (dir: string, championId: number): Promise<CachedChampion | null> =>
+  readCachedChampionAt(championCachePath(dir, championId));
+
+/** 写 Blitz 缓存 */
+export const writeCachedChampion = (dir: string, championId: number, payload: ChampionRecommend): Promise<void> =>
+  writeCachedChampionAt(championCachePath(dir, championId), payload);
+
+/** 读官方源（kevxo）缓存 */
+export const readCachedKevxoChampion = (dir: string, championId: number): Promise<CachedChampion | null> =>
+  readCachedChampionAt(kevxoChampionCachePath(dir, championId));
+
+/** 写官方源（kevxo）缓存 */
+export const writeCachedKevxoChampion = (dir: string, championId: number, payload: ChampionRecommend): Promise<void> =>
+  writeCachedChampionAt(kevxoChampionCachePath(dir, championId), payload);
 
 /** 缓存是否还在有效期内 */
 export const isFresh = (cached: CachedChampion, now: number, maxAgeMs: number): boolean =>

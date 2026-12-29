@@ -369,7 +369,7 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
               @change="handleRecommendSourceChange"
             ></a-select>
             <span style="font-size: 12px; color: #999; margin-left: 8px">
-              官方源目前只有静态海克斯数据、没有评级表，实际会回退 Blitz
+              官方源是 kevxo.com 海克斯图鉴（国服官方统计）；抓取失败自动回退 Blitz
             </span>
           </div>
         </a-tab-pane>
