@@ -2,8 +2,9 @@
  * 推荐数据的抓取与合并。
  *
  * 官方源：kevxo.com（海克斯图鉴，国服公开统计、数据来自腾讯 101 数据站）。
- * 英雄页是服务端渲染的 HTML（无 JSON 接口），解析「全部海克斯」表拿到每个
- * 海克斯的 S/A/B/C/D 评级（见 kevxo.ts）。
+ * 全部是 JSON 接口（见 kevxo.ts）：先 GET /data/meta.json 拿数据版本指针
+ * （version / statsDate / assetVersion），再 GET /data/<version>/pages/champions/<id>.json
+ * 拿该英雄的海克斯评级数组（grade S/A/B/C/D → tier 1-5）。
  * Blitz 源：data.v2.iesdev.com（Blitz 的 Databricks 数据湖 REST 镜像，免登录）：
  *   /aram_mayhem_champion?champion_id=<id>  → 每英雄的海克斯/装备/命运武器评级表
  * 合并规则（loadChampionTiers）：
@@ -15,7 +16,13 @@
  * 纯 Node、fetch/时钟/缓存目录都可注入，方便单测（npm run recommend:test）。
  */
 import { tierToGrade } from './grades';
-import { KEVXO_BASE, kevxoChampionUrl, parseKevxoChampionHtml } from './kevxo';
+import {
+  KEVXO_META_URL,
+  kevxoDataUrl,
+  parseKevxoChampionJson,
+  parseKevxoMeta,
+  type KevxoMeta
+} from './kevxo';
 import {
   defaultRecommendCacheDir,
   isFresh,
@@ -38,8 +45,6 @@ export interface SourceDeps {
     ok: boolean;
     status: number;
     json(): Promise<any>;
-    /** kevxo 官方源要读 HTML 文本（Blitz 源只用 json） */
-    text(): Promise<string>;
   }>;
   /** 可注入的时钟（单测用） */
   now?: () => number;
@@ -119,6 +124,22 @@ export const fetchBlitzChampionTiers = async (
   };
 };
 
+/** 取 kevxo 元数据（数据版本指针 / 统计日期 / 补丁号）；HTTP 失败抛错 */
+export const fetchKevxoMeta = async (deps: SourceDeps = {}): Promise<KevxoMeta> => {
+  const fetchImpl = deps.fetchImpl ?? globalFetch;
+  const response = await fetchImpl(KEVXO_META_URL, {
+    headers: { 'User-Agent': 'lolskinsupport' }
+  });
+  if (!response.ok) {
+    throw new Error(`kevxo 元数据 HTTP ${response.status}`);
+  }
+  const meta = parseKevxoMeta(await response.json());
+  if (!meta) {
+    throw new Error('kevxo 元数据缺少 version');
+  }
+  return meta;
+};
+
 /** 从官方源（kevxo 海克斯图鉴）抓某英雄的评级表；该英雄没有数据时返回 null */
 export const fetchKevxoChampionTiers = async (
   championId: number,
@@ -126,25 +147,26 @@ export const fetchKevxoChampionTiers = async (
 ): Promise<ChampionRecommend | null> => {
   const fetchImpl = deps.fetchImpl ?? globalFetch;
   const now = deps.now ?? (() => Date.now());
-  const response = await fetchImpl(kevxoChampionUrl(championId), {
+  // 先拿数据版本指针，再按版本号取该英雄的 JSON（version 随每日更新变化）
+  const meta = await fetchKevxoMeta(deps);
+  const response = await fetchImpl(kevxoDataUrl(meta.version, championId), {
     headers: { 'User-Agent': 'lolskinsupport' }
   });
   if (!response.ok) {
     throw new Error(`kevxo 官方源 HTTP ${response.status}`);
   }
-  const html = await response.text();
-  const parsed = parseKevxoChampionHtml(html);
-  if (!parsed) {
+  const augments = parseKevxoChampionJson(await response.json());
+  if (!augments) {
     return null;
   }
   return {
     championId,
     source: 'official',
-    // kevxo 的版本编号（26.24）与静态海克斯表目录名（16.24）对不上（26.24 实测 404），
-    // 留空让渲染器从游戏进程版本推导（renderer.ts 的 patchFromVersion 兜底）
-    patch: '',
-    dt: parsed.dt,
-    augments: parsed.augments,
+    // assetVersion 是游戏补丁号（如 "16.24"），与静态海克斯表目录名一致，可直接用；
+    // 缺失时留空，由渲染器从游戏进程版本推导（renderer.ts 的 patchFromVersion 兜底）
+    patch: meta.assetVersion,
+    dt: meta.statsDate,
+    augments,
     // kevxo 只有装备「胜率/选择率」组合，没有按 itemID 的评级表；
     // DLL 的 KIWI 分支只用海克斯评级，装备留空不影响游戏内显示
     items: {},

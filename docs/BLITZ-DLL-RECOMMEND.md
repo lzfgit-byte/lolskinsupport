@@ -166,7 +166,7 @@ DLL 侧的匹配：从 UI 状态树读当前弹出选项的图标资源/名字�
 
 | 数据 | 地址 | 缓存文件（`%TEMP%\lol-skin-cache\recommend\`） | 有效期 |
 |---|---|---|---|
-| 评级表（每英雄，官方源） | `https://kevxo.com/champions/<id>/`（服务端渲染 HTML，无 JSON 接口；解析「全部海克斯」表，见 `electron/recommend/kevxo.ts`） | `kevxo-champion-<id>.json` | 6 小时；抓取失败回退过期缓存；该英雄没数据回退 Blitz |
+| 评级表（每英雄，官方源） | 两个 JSON 接口（见 `electron/recommend/kevxo.ts`）：先 `https://kevxo.com/data/meta.json` 拿数据版本指针 `version`（每日更新），再 `https://kevxo.com/data/<version>/pages/champions/<id>.json` 拿该英雄的海克斯评级数组 | `kevxo-champion-<id>.json` | 6 小时；抓取失败回退过期缓存；该英雄没数据回退 Blitz |
 | 评级表（每英雄，Blitz 源） | `https://data.v2.iesdev.com/api/v1/query_objects/prod/lol/aram_mayhem_champion?champion_id=<id>`（免登录） | `blitz-champion-<id>.json` | 6 小时；抓取失败回退过期缓存 |
 | 静态海克斯表 | `https://utils.iesdev.com/static/json/lol/mayham/<patch>/augments_<locale 小写>`（每 patch/语言约 244 条） | `blitz\mayham-augments-<patch>-<locale>.json` | 7 天（与 Blitz 一致）；404 回退 `en_us` |
 | offsets 版本表 | `https://blitz-native.blitz.gg/stage/prod/version.json` | `blitz\version.json` | 1 小时 |
@@ -174,14 +174,15 @@ DLL 侧的匹配：从 UI 状态树读当前弹出选项的图标资源/名字�
 
 - 响应形状：Blitz 评级表是 `{data: [{data: {augments: {<augmentID>: {tier}}}, patch, dt}], meta}`
   ——**双层 data**（`data[0].data.augments`），与 Blitz 存取的一致；海克斯 ID 与腾讯
-  `augmentID` 同一套 ID 空间（实测 146/146 重合），不用做名称映射；kevxo 官方源解析出来的
-  ID 也是同一套（2026-12-29 换源；评级字母 S/A/B/C/D 直接映射 tier 1-5）；
+  `augmentID` 同一套 ID 空间（实测 146/146 重合），不用做名称映射；kevxo 官方源也是同一套
+  ID（2026-12-29 换源；`augments[].stats.grade` 评级字母 S/A/B/C/D 直接映射 tier 1-5）；
 - offsets 服务器选择：按游戏版本号查表，**china 优先（国服客户端）、没有回退 global**
   （实测 2026-12-28：china 表是空的、global 有 17 个版本）；
 - 游戏版本取 `blitz_core.getProcessVersion('League of Legends.exe')`（如 `16.24.846.9498`）；
-  patch：Blitz 评级表响应里有 `entry.patch`（优先用）；kevxo 的版本编号（26.24）与静态表
-  目录名（16.24）对不上（26.24 实测 404），官方源返回空 patch，从版本号前两段推
-  （`patchFromVersion`）；
+  patch：Blitz 评级表响应里有 `entry.patch`（优先用）；kevxo 官方源用 meta.json 的
+  `assetVersion`（如 `16.24`，与静态表目录名一致）——注意 meta 里另一个 `patch` 字段
+  （`26.24`）是 kevxo 自己的编号，与游戏补丁号对不上（26.24 实测 404），别用它；
+  两个源都拿不到时从版本号前两段推（`patchFromVersion`）；
 - 缓存都是纯派生物，不碰用户数据目录；`LOL_SKIN_CACHE_DIR` 可整体覆盖。
 
 ---
