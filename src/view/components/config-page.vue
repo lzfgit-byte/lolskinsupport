@@ -340,6 +340,39 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
             </a-space>
           </div>
         </a-tab-pane>
+        <a-tab-pane key="recommend" tab="海克斯推荐">
+          <div style="border: 1px solid #e5e5e5; border-radius: 6px; padding: 12px">
+            <h3 style="margin: 0 0 8px">海克斯大乱斗游戏内推荐</h3>
+            <div style="font-size: 12px; color: #999; margin-bottom: 8px">
+              对局中把 Blitz 覆盖层 DLL 注入游戏进程，海克斯弹出时直接在当前三选一上画
+              S/A/B/C/D 评级（需要本机安装 Blitz.gg；Blitz 自己在运行时直接用它的覆盖层）。
+              注入失败不弹窗，原因看日志 %TEMP%\lol-skin-cache\recommend\blitz\debug.log。
+            </div>
+            启用推荐：
+            <a-switch
+              v-model:checked="recommendEnabled"
+              @change="handleRecommendEnabledToggle"
+            ></a-switch>
+            <span
+              v-if="recommendBlitzStatusText"
+              style="margin-left: 8px"
+              :style="{ color: recommendBlitzStatusColor }"
+            >
+              {{ recommendBlitzStatusText }}
+            </span>
+            <br /><br />
+            数据源：
+            <a-select
+              v-model:value="recommendSource"
+              style="width: 220px"
+              :options="recommendSourceOptions"
+              @change="handleRecommendSourceChange"
+            ></a-select>
+            <span style="font-size: 12px; color: #999; margin-left: 8px">
+              官方源目前只有静态海克斯数据、没有评级表，实际会回退 Blitz
+            </span>
+          </div>
+        </a-tab-pane>
       </a-tabs>
     </div>
   </a-drawer>
@@ -406,6 +439,8 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
   import { watch, watchEffect } from 'vue-demi';
   import useFeature from '@/view/hook/use-feature';
   import useGlobalState from '@/hooks/use-global-state';
+  import { recGetSettings, recSetEnabled, recSetSource } from '@/utils/recommend/ipc';
+  import type { RecommendSettingsView } from '@/utils/recommend/types';
   import {
     f_checkCanAutoConfirm,
     f_clearAllSkins,
@@ -827,10 +862,71 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
     await refreshLocaleWatcher();
     message.success('配置文件设置成功');
   };
+  // ===================== 海克斯大乱斗游戏内推荐 =====================
+  const recommendEnabled = ref(true);
+  const recommendSource = ref<RecommendSettingsView['source']>('auto');
+  const recommendBlitz = ref<RecommendSettingsView['blitz'] | null>(null);
+  const recommendSourceOptions = [
+    { label: '自动（官方优先，回退 Blitz）', value: 'auto' },
+    { label: '仅官方', value: 'official' },
+    { label: '仅 Blitz', value: 'blitz' },
+  ];
+  const recommendBlitzStatusText = computed(() => {
+    const blitz = recommendBlitz.value;
+    if (!blitz) {
+      return '';
+    }
+    if (blitz.status === 'ready') {
+      return '游戏内评级已生效';
+    }
+    if (blitz.status === 'waiting') {
+      return '等待游戏启动（进程起来后自动注入）…';
+    }
+    if (blitz.status === 'injecting') {
+      return '正在注入 Blitz DLL…';
+    }
+    if (blitz.status === 'failed' || blitz.status === 'unavailable') {
+      return `游戏内未生效：${blitz.lastError || '未知原因'}`;
+    }
+    return '';
+  });
+  const recommendBlitzStatusColor = computed(() => {
+    const status = recommendBlitz.value?.status;
+    if (status === 'ready') {
+      return '#52c41a';
+    }
+    if (status === 'failed' || status === 'unavailable') {
+      return '#fa8c16';
+    }
+    return '#999';
+  });
+  const refreshRecommend = async () => {
+    try {
+      const settings = await recGetSettings();
+      recommendEnabled.value = !!settings.enabled;
+      recommendSource.value = settings.source;
+      recommendBlitz.value = settings.blitz ?? null;
+    } catch {
+      // 主进程还没就绪时保持默认，抽屉每次打开都会再拉
+    }
+  };
+  const handleRecommendEnabledToggle = async (checked: boolean) => {
+    const settings = await recSetEnabled(checked);
+    recommendEnabled.value = settings.enabled;
+    recommendBlitz.value = settings.blitz ?? null;
+    message.success(checked ? '已开启海克斯推荐' : '已关闭海克斯推荐');
+  };
+  const handleRecommendSourceChange = async (value: any) => {
+    const settings = await recSetSource(String(value));
+    recommendSource.value = settings.source;
+    recommendBlitz.value = settings.blitz ?? null;
+    message.success('数据源已保存，对局中立即生效');
+  };
   watchEffect(() => {
     if (drawerOpen.value) {
       refreshLocaleWatcher();
       refreshSkinSync();
+      refreshRecommend();
     }
   });
   onMounted(async () => {

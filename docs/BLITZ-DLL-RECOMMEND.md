@@ -25,8 +25,9 @@ queueId 2400/3270）弹出三选一海克斯时，把每个选项的评级（tie
 - **DLL 不随包带**：借用本机 Blitz 安装（默认 `%LOCALAPPDATA%\Programs\Blitz\resources\binaries`），
   我们只用它的 `blitz_core.node` + `safe_x64_injector.exe` + `blitz-overlay.dll`；
 - **Blitz.exe 自己在跑时不注入**（用它的覆盖层，避免两个 DLL 打架）；
-- **失败即回退**：Blitz 没装 / 注入超时 / 没有该版本的 offsets → 回退我们自己的透明覆盖层
-  窗口（`RECOMMEND_RENDERER=overlay` 可直接强制走覆盖层）。
+- **失败不弹窗**：Blitz 没装 / 注入超时 / 没有该版本的 offsets → 本局没有游戏内评级，
+  原因只进 debug.log（设置页「海克斯推荐」的状态行也显示）。2026-12-29 起一期自己的
+  透明覆盖层窗口已移除（用户拍板），Blitz DLL 是唯一渲染路径。
 
 ---
 
@@ -45,11 +46,11 @@ queueId 2400/3270）弹出三选一海克斯时，把每个选项的评级（tie
 5. `ensureInjected`：起 `safe_x64_injector.exe <pid> <dll> false all dxgi.dll,ws2_32.dll`；
    非零退出重试 **3 次、间隔 5 秒**；注入器退出码 0 后再等 ack，最长 **60 秒**；
 6. 按顺序发：offsets（「1000」）→ augments（「1004」）→ settings（「1001」，arenaAugments=true）；
-7. 状态 `ready` → 隐藏我们自己的覆盖层窗口（避免两个覆盖层叠着），启动 `gameExitWatch`
+7. 状态 `ready` → 启动 `gameExitWatch`
    （每 2 秒查游戏 pid，**进程退出才清理**，§7）。
 
 渲染器状态机：`off / unavailable / idle / waiting / injecting / ready / failed`。
-`waiting` = 英雄已锁定但游戏进程还没启动（覆盖层提示「等待游戏启动…」）。
+`waiting` = 英雄已锁定但游戏进程还没启动（设置页提示「等待游戏启动…」）。
 并发触发（英雄锁定 / `InProgress` 相位 / LCU 重连）在渲染器里合并：同英雄复用在途结果、
 异英雄等在途跑完后用最新数据再跑——消除同一份数据发三遍。
 
@@ -187,10 +188,10 @@ DLL 侧的匹配：从 UI 状态树读当前弹出选项的图标资源/名字�
 |---|---|---|---|
 | `RECOMMEND_ENABLED` | bool | `true` | 总开关 |
 | `RECOMMEND_SOURCE` | `auto` / `official` / `blitz` | `auto` | auto：官方优先、无则回退 Blitz（官方评级接口目前还没有数据） |
-| `RECOMMEND_RENDERER` | `auto` / `blitz` / `overlay` | `auto` | auto：先试 Blitz DLL，失败回退我们自己的覆盖层窗口 |
-| `RECOMMEND_OVERLAY_POS` | `{x, y}` | — | 覆盖层窗口位置（拖动自动保存） |
 
-非法/缺键一律回退默认，老配置无需迁移。覆盖层右上角齿轮里也能直接切数据源/渲染器。
+非法/缺键一律回退默认，老配置无需迁移（旧的 `RECOMMEND_RENDERER` / `RECOMMEND_OVERLAY_POS`
+键不再读取，留着无影响）。**界面在设置页「海克斯推荐」标签**：启用开关 + 数据源下拉 +
+Blitz 渲染器状态行（已生效 / 等待游戏启动 / 注入中 / 未生效+原因）；打开设置抽屉自动刷新。
 开关总开关会实时把 DLL 覆盖层关掉/打开（重发「1001」设置，arenaAugments=false/true）。
 
 ---

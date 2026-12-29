@@ -8,8 +8,6 @@ export type RecommendSource = 'auto' | 'official' | 'blitz';
 export type ResolvedSource = 'official' | 'blitz';
 export type TierGrade = 'S' | 'A' | 'B' | 'C' | 'D';
 
-/** 渲染器设置：auto = 优先 Blitz DLL（游戏内）、失败回退自己的覆盖层窗口 */
-export type RecommendRenderer = 'auto' | 'blitz' | 'overlay';
 /** Blitz DLL 渲染器状态（waiting = 英雄已锁定但游戏进程还没启动） */
 export type BlitzStatus = 'off' | 'unavailable' | 'idle' | 'waiting' | 'injecting' | 'ready' | 'failed';
 export interface BlitzRendererStatus {
@@ -54,20 +52,10 @@ export interface ChampionRecommend {
   fromCache: boolean;
 }
 
-/** 主进程推来的状态 */
-export interface RecommendOverlayState {
+/** 设置页用的视图：当前设置 + Blitz 渲染器状态（与 electron/recommend/types.ts 同步） */
+export interface RecommendSettingsView {
   enabled: boolean;
   source: RecommendSource;
-  /** 渲染器：auto / blitz / overlay */
-  renderer: RecommendRenderer;
   /** Blitz DLL 渲染器状态 */
   blitz: BlitzRendererStatus;
-  /** 当前是否在海克斯大乱斗对局里（queueId 2400/3270） */
-  inKiwiGame: boolean;
-  queueId: number | null;
-  championId: number | null;
-  recommend: ChampionRecommend | null;
-  loading: boolean;
-  error: string | null;
-  visible: boolean;
 }

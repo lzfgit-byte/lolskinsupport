@@ -12,7 +12,8 @@
  *  - offsets：blitz-native.blitz.gg 的版本表（见 offsets.ts）。
  *
  * 失败语义：Blitz 没装 / Blitz 自己在跑 / 注入超时 / 没有该版本的 offsets →
- * 返回非 ready 状态，service 回退显示我们自己的覆盖层窗口。
+ * 返回非 ready 状态。2026-12-29 起我们自己的覆盖层窗口已移除：失败不再弹
+ * 兜底窗，原因只进 debug.log（设置页「海克斯推荐」里能看到状态行）。
  */
 import { BlitzDll, PROCESS_POLL_INTERVAL_MS, patchFromVersion } from './core';
 import { blitzDebugLog } from './debug';
@@ -85,7 +86,7 @@ class BlitzRenderer {
     championId: number | null,
     recommend: ChampionRecommend | null,
     locale = 'zh_CN',
-    /** 状态变化回调（service 用它推送到覆盖层窗口，等待期间界面能刷新提示） */
+    /** 状态变化回调（预留；覆盖层窗口移除后 service 不再传） */
     onProgress?: () => void
   ): Promise<BlitzStatus> {
     // 并发触发会撞车（英雄锁定 / 对局开始相位 / LCU 重连都会调）：同英雄直接复用
