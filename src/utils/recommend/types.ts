@@ -59,3 +59,51 @@ export interface RecommendSettingsView {
   /** Blitz DLL 渲染器状态 */
   blitz: BlitzRendererStatus;
 }
+
+/** 出装/符文推荐视图（与 electron/recommend/builds.ts 同步） */
+export interface BuildItemEntry {
+  itemIds: number[];
+  games: number;
+  pickRate: number;
+  winRate: number;
+}
+export interface BuildSpellEntry {
+  spellIds: number[];
+  games: number;
+  pickRate: number;
+}
+export interface BuildRuneEntry {
+  runeId: number;
+  treeId: number;
+  index: number;
+  games: number;
+  pickRate: number;
+}
+export interface BuildShardEntry {
+  slot: 'offense' | 'defense' | 'flex';
+  shardId: number;
+  games: number;
+  pickRate: number;
+}
+export interface AramItemEntry {
+  itemId: number;
+  tier: number;
+  grade: TierGrade | null;
+}
+export interface BuildsView {
+  championId: number;
+  mode: 'aram' | 'sr';
+  patch: string;
+  fetchedAt: number;
+  fromCache: boolean;
+  items: AramItemEntry[];
+  weapons: WeaponEntry[];
+  core: BuildItemEntry[];
+  starting: BuildItemEntry[];
+  situational: Array<{ itemId: number; games: number; pickRate: number; winRate: number }>;
+  spells: BuildSpellEntry[];
+  runes: BuildRuneEntry[];
+  keystone: BuildRuneEntry | null;
+  shards: BuildShardEntry[];
+  skillOrder: number[] | null;
+}

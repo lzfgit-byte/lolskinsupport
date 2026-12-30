@@ -56,6 +56,7 @@ import {
 import { toSkinIndex as resolveSkinIndex } from './skin-id';
 import { ltfInjector } from './ltfSession';
 import { getInjectionBackend } from './injection-backend';
+import { getSkinSwapEnabled, setSkinSwapEnabledValue } from './skin-swap-settings';
 import { wadAlignInjector } from './wadalign-injector';
 import { importLeagueSkinsFromFolder, importLeagueSkinsFromZip } from './league-skins-import';
 import {
@@ -80,6 +81,8 @@ export * from '../utils/screenshot-config';
 export { getSkinSyncState, setSkinSyncSettings, syncSkinsNow, testSkinSyncProxy };
 // 注入后端选型（IPC 名称要和这里导出的函数名一致）
 export { getInjectionBackend, setInjectionBackend } from './injection-backend';
+// 换肤总开关（IPC 名称要和这里导出的函数名一致；setSkinSwapEnabled 在下方，带还原动作）
+export { getSkinSwapEnabled } from './skin-swap-settings';
 const idName = {};
 const SKIN_DEFAULT_SUFFIX_CONFIG_KEY = 'SKIN_DEFAULT_SUFFIX';
 const defaultSkinSuffix = 'leagueSkins';
@@ -437,6 +440,12 @@ const injectSkin = async (
   skinImage: string,
   record: boolean
 ): Promise<boolean> => {
+  // 换肤总开关关着：不写入补丁，提示去设置里打开（选择本身也不记，打开后再点）
+  if (!getSkinSwapEnabled()) {
+    LogMsgUtil.sendLogMsg(`[注入] 换肤已禁用，跳过注入 ${heroId}_${skinId}`);
+    showToast('换肤已禁用：在设置 → 皮肤设置里打开后再注入');
+    return false;
+  }
   const skinPath = buildSkinPath(heroId, skinId);
   if (!existsSync(skinPath)) {
     showToast(`${skinPath} not exists`);
@@ -519,12 +528,34 @@ export const loadSkin = async (heroId: string, skinId: string, skinImage: string
  *  还原没完成（游戏占着文件）时记录保留、对局中还原监视照旧重试 */
 export const restoreGameFilesNow = () => wadAlignInjector.restoreNow();
 
+/**
+ * 换肤总开关（IPC setSkinSwapEnabled）：写设置；关闭时把已生效的补丁还原
+ * （两个后端各自幂等 stop，和「停止注入」同一套收尾），打开后下一次注入照常生效。
+ */
+export const setSkinSwapEnabled = async (enabled: boolean): Promise<boolean> => {
+  const next = setSkinSwapEnabledValue(enabled);
+  if (next) {
+    MessageUtil.success('换肤已启用，下一次注入生效');
+    return next;
+  }
+  const wasApplied = wadAlignInjector.isRunning() || ltfInjector.isRunning();
+  await Promise.all([ltfInjector.stop(), wadAlignInjector.stop()]);
+  MessageUtil.success(wasApplied ? '换肤已禁用，已还原游戏文件' : '换肤已禁用');
+  return next;
+};
+
 /** 只注入，不记录（原来「构建 overlay」的位置，现在没有中间 overlay 了） */
 export const mkOverlay = async (heroId: string, skinId: string, skinImage: string) => {
   return injectSkin(heroId, skinId, skinImage, false);
 };
 
 export const loadSkins = async () => {
+  // 换肤总开关关着：不注入任何皮肤（「皮肤使用中」页的批量注入入口）
+  if (!getSkinSwapEnabled()) {
+    MessageUtil.warning('换肤已禁用，未注入皮肤');
+    showToast('换肤已禁用');
+    return;
+  }
   const overlayPathConfig = getOverlayConfigPath();
   const backend = getInjectionBackend();
   const applied = listAppliedSkins();

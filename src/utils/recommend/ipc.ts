@@ -5,7 +5,7 @@
  * 只剩设置相关调用。
  */
 import { executeFunction } from '@/utils/ipc';
-import type { ChampionRecommend, RecommendSettingsView } from './types';
+import type { BuildsView, ChampionRecommend, RecommendSettingsView } from './types';
 
 /** 当前设置 + Blitz 渲染器状态（设置页打开时拉一次） */
 export const recGetSettings = (): Promise<RecommendSettingsView> =>
@@ -14,6 +14,10 @@ export const recGetSettings = (): Promise<RecommendSettingsView> =>
 /** 取任意英雄的推荐（抓取/缓存） */
 export const recGetForChampion = (championId: number): Promise<ChampionRecommend | null> =>
   executeFunction('recGetForChampion', championId);
+
+/** 取任意英雄的出装/符文推荐（英雄面板用；模式跟当前对局走） */
+export const recGetBuilds = (championId: number): Promise<BuildsView | null> =>
+  executeFunction('recGetBuilds', championId);
 
 /** 启用/关闭游戏内推荐；返回最新设置 */
 export const recSetEnabled = (enabled: boolean): Promise<RecommendSettingsView> =>

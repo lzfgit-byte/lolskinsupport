@@ -248,6 +248,15 @@ if (!decompress(solved).equals(payload)) throw new FitError(`${key}: aligned chu
    「没进入」并弃用探针（`PROBE_TIMEOUT_MS`），兜底照走。启动恢复时若补丁仍生效且
    游戏在跑（上次退出没还原），补武装对局中还原监视。全链路（武装 / 触发 / 还原结果）
    落盘 `%TEMP%\lol-skin-cache\wadalign\debug.log`——以前日志只进页面抽屉，关掉就没了。
+6. **局内写回用 apply 时保留的句柄**（2026-12-29 晚修，「被占用」的根因）：游戏整局占着
+   自己 WAD 的句柄（Bullet 原话：`the game is already running and holds its WAD files open;
+   an on-disk patch is only written before the game starts`），而 Windows 的共享检查只在
+   `CreateFile` 时做——局中「新开写句柄」必吃共享冲突，游戏退出才成功（实测：局内每 30 秒
+   报一次「被占用」，退出后一次成功）。现在 `PatchStore.apply()` 写完后句柄不关，保留到
+   还原完成（`held` 表）；对局中还原走保留句柄写回，时间戳用 `futimesSync`（`utimesSync`
+   新开句柄同样被挡）。对应 Bullet #100 的「the prepared copies stay open until the game
+   exits」。还原失败时具体原因（WAD 名 + errno/message）记在 `store.lastError` 并进日志页，
+   不再只猜一句「被占用」。
 
 **效果**：皮肤在对局加载时被读进内存，磁盘文件在对局开始几秒内回到原始字节——
 Vanguard 对局剩余时间的扫描看到的都是游戏自己的文件。附带的好处：**对局进行中关掉

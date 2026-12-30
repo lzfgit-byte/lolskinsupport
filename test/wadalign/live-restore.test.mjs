@@ -2,7 +2,8 @@
  * 对局中还原监视器（live-restore）测试。
  *
  * 对应 Bullet #100（6ead3be）的时机语义：补丁写入后盯着游戏进程；游戏报告数据
- * 加载完成几秒后把原始字节还回去；等不到报告就走兜底；游戏提前退出就立刻还。
+ * 加载完成几秒后把原始字节还回去；等不到报告就走兜底；游戏在载入期退出则保留补丁
+ * 等它再次启动（2026-12-30 修，旧版立刻还 → 崩溃重连后那一局没皮肤）。
  * 2026-12-29 加：还原失败不再放弃——局内按 RESTORE_RETRY_MS 重试、游戏退出后
  * 也重试到成功（实测踩过：失败一次就 break，补丁留到下次启动才还）。
  * 全程假时钟（sleep 只推进时钟并跑场景钩子），不碰游戏目录、不碰用户数据目录。
@@ -136,20 +137,49 @@ const check = (name, fn) => {
   });
 }
 
-// 4. 游戏没报告就退出（加载页崩溃/直接关掉）：立刻还原，不等兜底
+// 4. 游戏载入期退出（崩溃/重连会重新拉起）：保留补丁，重启并报告数据加载后再还原
 {
   const h = harness({ gameRunning: true });
   const watcher = new LiveRestoreWatcher(h.deps);
+  let relaunched = false;
   h.state.onSleep = ({ sleeps, state }) => {
     if (sleeps === 3) state.gameRunning = false;
+    if (sleeps === 6 && !relaunched) {
+      state.gameRunning = true;
+      relaunched = true;
+    }
+    if (sleeps === 9) {
+      state.entered = true;
+      state.enteredAt = h.getClock();
+    }
   };
   watcher.arm();
   await watcher.whenSettled();
-  check('游戏提前退出时立刻还原', () => {
+  check('载入期退出保留补丁，重启后还原', () => {
     assert.equal(h.state.restoreCalls, 1);
     assert.ok(watcher.isRestored());
     assert.ok(h.getClock() < FALLBACK_RESTORE_MS, '不应等满兜底时限');
-    assert.ok(h.state.logs.some((m) => m.includes('游戏已退出')));
+    assert.ok(h.state.logs.some((m) => m.includes('游戏在载入期退出')));
+    assert.ok(h.state.logs.some((m) => m.includes('游戏进程已启动')));
+    assert.ok(h.state.clockAtRestore - h.state.enteredAt >= RESTORE_DELAY_MS);
+  });
+}
+
+// 4b. 载入期退出且游戏一直没重启：补丁保留（不还原），停止/取消时兜底
+{
+  const h = harness({ gameRunning: true });
+  const watcher = new LiveRestoreWatcher(h.deps);
+  h.state.onSleep = ({ sleeps }) => {
+    if (sleeps === 3) h.state.gameRunning = false;
+    if (sleeps === 60) watcher.cancel();
+  };
+  watcher.arm();
+  await watcher.whenSettled();
+  check('载入期退出未重启时补丁保留（不还原）', () => {
+    assert.equal(h.state.restoreCalls, 0);
+    assert.ok(!watcher.isRestored());
+    assert.ok(h.state.logs.some((m) => m.includes('游戏在载入期退出')));
+    assert.ok(!h.state.logs.some((m) => m.includes('all_restored=true')));
   });
 }
 

@@ -168,7 +168,7 @@ export class OriginalsPack {
     const fd = fs.existsSync(this.file) ? fs.openSync(this.file, 'r+') : fs.openSync(this.file, 'w+');
     try {
       fs.ftruncateSync(fd, at); // 崩掉留下的半条去掉
-      for (const [digest, data] of fresh) {
+      fresh.forEach((data, digest) => {
         const head = Buffer.alloc(OriginalsPack.HEAD);
         OriginalsPack.MAGIC.copy(head, 0);
         Buffer.from(digest, 'hex').copy(head, 4);
@@ -177,15 +177,15 @@ export class OriginalsPack {
         fs.writeSync(fd, data, 0, data.length, at + OriginalsPack.HEAD);
         added.set(digest, { at: at + OriginalsPack.HEAD, size: data.length });
         at += OriginalsPack.HEAD + data.length;
-      }
+      });
       fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
-    for (const [digest, where] of added) {
+    added.forEach((where, digest) => {
       this.index?.set(digest, where);
       this.checked.add(digest);
-    }
+    });
     this.end = at;
     this.fileSize = at;
   }
@@ -259,6 +259,16 @@ const keepTimes = (file: string, timesNs?: [number, number]): void => {
   }
 };
 
+/** 用已持有的句柄还时间戳：游戏局中占着文件时 utimesSync 的新开句柄会被共享冲突挡掉 */
+const keepTimesFd = (fd: number, timesNs?: [number, number]): void => {
+  if (!timesNs) return;
+  try {
+    fs.futimesSync(fd, timesNs[0] / 1e9, timesNs[1] / 1e9);
+  } catch {
+    /* 时间戳不是关键 */
+  }
+};
+
 /**
  * 已生效的补丁（记录 + 原始字节）。
  * 记录（`applied.json`）存在就代表「有补丁生效」。
@@ -267,11 +277,34 @@ export class PatchStore {
   private readonly jsonFile: string;
   private readonly binFile: string;
   readonly pack: OriginalsPack;
+  /** apply 时保留不关的句柄（游戏路径 → fd）。游戏整局占着 WAD 句柄，局中新开写句柄
+   *  会吃共享冲突（2026-12-29 实测：对局中还原一直「被占用」，游戏退出才成功）；
+   *  对局中还原走保留句柄——共享检查只在 CreateFile 时做（Bullet #100 的
+   *  「prepared copies stay open until the game exits」）。 */
+  private readonly held = new Map<string, number>();
+  /** 最近一次还原失败的原因（WAD 名 + errno/message），给调用方写日志用 */
+  lastError: string | null = null;
 
   constructor(private readonly stateDir: string) {
     this.jsonFile = path.join(stateDir, STATE_JSON);
     this.binFile = path.join(stateDir, STATE_BIN);
     this.pack = new OriginalsPack(path.join(stateDir, STATE_PACK));
+  }
+
+  /** 当前保留的句柄数（测试/诊断用） */
+  heldCount(): number {
+    return this.held.size;
+  }
+
+  private closeHeld(): void {
+    this.held.forEach((fd) => {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        /* ignore */
+      }
+    });
+    this.held.clear();
   }
 
   applied(): boolean {
@@ -361,7 +394,8 @@ export class PatchStore {
         for (const s of w.slots) {
           fs.writeSync(fd, s.data, 0, s.data.length, s.off);
         }
-        fs.closeSync(fd);
+        // 不关：句柄保留到还原（游戏整局占着 WAD 句柄，局中还原走保留句柄，见 restore()）
+        this.held.set(w.game, fd);
         opened.splice(opened.indexOf(fd), 1);
         // 交给系统、不 fsync：游戏读得到；断电靠记录 + 原始字节还原
         keepTimes(w.game, stateWads[i].times_ns);
@@ -377,6 +411,7 @@ export class PatchStore {
           /* ignore */
         }
       }
+      this.closeHeld(); // 撤回时的 restore 会新开句柄（此时游戏还没起）
       if (!recorded) throw e;
       // 游戏文件已经动过：尽量撤回（记录留着，下次还能还原）
       try {
@@ -489,6 +524,7 @@ export class PatchStore {
     const cancelled = opts.cancelled;
     const finalDir = opts.finalDir;
     if (!this.applied()) return true;
+    this.lastError = null;
 
     let state: Record<string, any>;
     let originals: Buffer;
@@ -548,28 +584,29 @@ export class PatchStore {
         if (!fs.existsSync(game)) continue;
         if (fs.statSync(game).size !== w.size || tocId(game) !== w.toc_sha256) continue;
 
+        // 读检查用读句柄（游戏占着文件时读不被挡）；保留句柄优先用于写回
+        const held = game === w.game ? this.held.get(w.game) : undefined;
+        const checkFd = held ?? fs.openSync(game, 'r');
         let changed = false;
-        {
-          const fd = fs.openSync(game, 'r');
-          try {
-            for (const s of w.slots) {
-              const cur = Buffer.alloc(s.csz);
-              fs.readSync(fd, cur, 0, s.csz, s.off);
-              if (!same(s, 'orig', cur)) {
-                changed = true;
-                break;
-              }
+        try {
+          for (const s of w.slots) {
+            const cur = Buffer.alloc(s.csz);
+            fs.readSync(checkFd, cur, 0, s.csz, s.off);
+            if (!same(s, 'orig', cur)) {
+              changed = true;
+              break;
             }
-          } finally {
-            fs.closeSync(fd);
           }
+        } finally {
+          if (held === undefined) fs.closeSync(checkFd);
         }
         if (!changed) {
           keepTimes(game, w.times_ns);
           continue;
         }
 
-        const fd = openRw(game, lockTimeoutMs, cancelled);
+        const ownOpen = held === undefined;
+        const fd = ownOpen ? openRw(game, lockTimeoutMs, cancelled) : held!;
         try {
           for (const s of w.slots) {
             const cur = Buffer.alloc(s.csz);
@@ -585,11 +622,21 @@ export class PatchStore {
               throw new PatchError(`${name}: the slot at ${s.off} did not take its original bytes`);
             }
           }
-        } finally {
-          fs.closeSync(fd);
+          if (ownOpen) fs.closeSync(fd);
+          if (ownOpen) keepTimes(game, w.times_ns);
+          else keepTimesFd(fd, w.times_ns);
+        } catch (e) {
+          if (ownOpen) {
+            try {
+              fs.closeSync(fd);
+            } catch {
+              /* ignore */
+            }
+          }
+          throw e;
         }
-        keepTimes(game, w.times_ns);
       } catch (e: any) {
+        this.lastError = `${name}: ${e?.code ? `${e.code} ` : ''}${e?.message ?? e}`;
         state.wads = wads.slice(0, i + 1);
         try {
           writeDurably(this.jsonFile, Buffer.from(JSON.stringify(state, null, 2), 'utf8'));
@@ -605,6 +652,7 @@ export class PatchStore {
 
   /** 忘掉已生效的补丁（游戏文件里已经没它的字节了）。先删 json —— 没有它就什么都不算生效。 */
   discard(): void {
+    this.closeHeld();
     for (const f of [this.jsonFile, this.binFile]) {
       try {
         fs.unlinkSync(f);

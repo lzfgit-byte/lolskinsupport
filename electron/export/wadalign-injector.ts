@@ -213,7 +213,12 @@ export class WadAlignInjector {
             ...(finalDir ? { finalDir } : {}),
           });
           this.applied = this.store.applied();
-          logWadalign(ok ? '对局中还原：全部还原完成' : '对局中还原：还有 WAD 没还原（被占用），会继续重试');
+          // 失败时带上具体原因（哪个 WAD、什么 errno）——以前只有一句「被占用」，排查没线索
+          logWadalign(
+            ok
+              ? '对局中还原：全部还原完成'
+              : `对局中还原：未完成，会继续重试${this.store.lastError ? `：${this.store.lastError}` : ''}`
+          );
           return ok;
         } catch (error) {
           // 游戏还占着文件：记录还在，停止注入/下次启动时会再试

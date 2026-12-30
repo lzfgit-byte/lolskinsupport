@@ -15,6 +15,10 @@
  * 还原原始字节——皮肤已经读进内存，磁盘文件几秒内回到原样，对局剩余时间的扫描
  * 看到的都是游戏自己的文件。
  *
+ * 2026-12-30 修：游戏在载入期退出（没报告数据加载）时保留补丁、等游戏再次启动——
+ * 崩溃重连会几秒后重新拉起游戏，旧逻辑立刻还原 → 重连后那一局没皮肤；而且客户端
+ * 重启窗口里重写文件会触发安装校验问题。一直不重启的话，由停止注入/退出/启动恢复兜底还原。
+ *
  * 本模块是纯 Node（不 import electron），依赖全部可注入，方便单测：
  *  - `isGameRunning`：游戏本体进程是否在跑（对应 Bullet 的 game_is_running）；
  *  - `hasEnteredGame`：游戏是否已报告数据加载完成（对应 Bullet 的
@@ -206,9 +210,13 @@ export class LiveRestoreWatcher {
         let reached = false;
         while (gen === this.generation && !this.cancelled && !this.restored) {
           if (!(await this.safeIsGameRunning())) {
-            // 游戏没报告数据加载就退出了（加载页崩溃/直接关掉）：现在还原正合适
-            this.log('游戏已退出且未报告数据加载；现在把原始文件还回去');
-            reached = true;
+            // 载入期退出、没报告数据加载（崩溃/重连会几秒后重新拉起游戏）：皮肤还没被
+            // 读进内存，现在还原会让下一次启动没皮肤（2026-12-30 实测：选人阶段游戏进程
+            // 只活了 2 秒就还原，重连重启后整局没皮肤）。保留补丁回外层循环等下一次启动，
+            // 游戏报告数据加载后照常还原；retryAfter 复位，防止旧的重试在下一轮载入期误触发。
+            this.log('游戏在载入期退出且未报告数据加载；补丁保留，等待游戏再次启动');
+            this.gameSeenAt = null;
+            retryAfter = Infinity;
             break;
           }
           if (retryAfter !== Infinity) {

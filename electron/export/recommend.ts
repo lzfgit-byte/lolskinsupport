@@ -14,6 +14,9 @@ export const recGetSettings = () => recommendService.getSettings();
 export const recGetForChampion = (championId: number) =>
   recommendService.getForChampion(Number(championId));
 
+/** 取任意英雄的出装/符文推荐（皮肤页英雄面板用；模式跟当前对局走） */
+export const recGetBuilds = (championId: number) => recommendService.getBuilds(Number(championId));
+
 /** 启用/关闭游戏内推荐 */
 export const recSetEnabled = (enabled: boolean) => recommendService.setEnabled(!!enabled);
 

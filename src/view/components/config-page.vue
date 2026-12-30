@@ -16,6 +16,24 @@
         <a-tab-pane key="skin" tab="皮肤设置">
           <div class="config-rows">
             <div class="config-row">
+              <span class="config-label">换肤：</span>
+              <a-switch
+                v-model:checked="skinSwapEnabled"
+                :loading="skinSwapLoading"
+                @change="handleSkinSwapToggle"
+              />
+              <span class="config-value">
+                {{ skinSwapEnabled ? '已启用：「使用皮肤」会把补丁写进游戏' : '已禁用：「使用皮肤」不生效，已生效的补丁会还原' }}
+              </span>
+              <a-tooltip
+                placement="bottom"
+                title="换肤总开关。关闭后「使用皮肤 / 注入全部」不再写入游戏 WAD，已生效的补丁立即还原；
+打开后下一次注入照常生效。"
+              >
+                <span class="config-hint">?</span>
+              </a-tooltip>
+            </div>
+            <div class="config-row">
               <span class="config-label">注入方式：</span>
               <a-select
                 v-model:value="injectionBackend"
@@ -551,6 +569,7 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
     f_setMultiKillCaptureEnabled,
     f_setMultiKillCaptureWindow,
     f_setSkinSyncSettings,
+    f_setSkinSwapEnabled,
     f_shoutDownModTools,
     f_startLocaleWatcher,
     f_stopLocaleWatcher,
@@ -581,6 +600,7 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
     modToolsState,
     isUseCommand,
     injectionBackend,
+    skinSwapEnabled,
   } = useGlobalState();
   const { handleDrawOpen, drawerOpen, loadFilePath } = useFeature();
   const importLeagueSkinsLoading = ref(false);
@@ -875,6 +895,17 @@ LTK Manager：旧版，走 LTK 的 patcher（需要本机装 LTK Manager）"
   const saveInjectionBackend = async (value: string) => {
     injectionBackend.value = await f_setInjectionBackend(value);
     message.success('注入方式已保存，下一次注入生效');
+  };
+  // ===================== 换肤启用/禁用（总开关） =====================
+  const skinSwapLoading = ref(false);
+  const handleSkinSwapToggle = async (checked: boolean) => {
+    skinSwapLoading.value = true;
+    try {
+      // 关闭时主进程会把已生效的补丁还原（两个后端各自幂等 stop），提示也由它弹
+      skinSwapEnabled.value = await f_setSkinSwapEnabled(checked);
+    } finally {
+      skinSwapLoading.value = false;
+    }
   };
   // ===================== 立即还原游戏文件（wadalign 主动还原） =====================
   const restoreGameFilesLoading = ref(false);

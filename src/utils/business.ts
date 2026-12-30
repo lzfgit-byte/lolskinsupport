@@ -112,6 +112,19 @@ export const f_setInjectionBackend = async (value: string): Promise<'wadalign' |
   return executeFunction('setInjectionBackend', value);
 };
 /**
+ * 换肤总开关：关闭后「使用皮肤 / 注入全部」不写入游戏补丁，关闭时已生效的补丁还原
+ * export const getSkinSwapEnabled = () => {}
+ */
+export const f_getSkinSwapEnabled = async (): Promise<boolean> => {
+  return executeFunction('getSkinSwapEnabled');
+};
+/**
+ * export const setSkinSwapEnabled = (enabled: boolean) => {}
+ */
+export const f_setSkinSwapEnabled = async (enabled: boolean): Promise<boolean> => {
+  return executeFunction('setSkinSwapEnabled', enabled);
+};
+/**
  * export const loadSkin = async (...args: string[]) => {
  */
 export const f_loadSkin = async (heroId: string, skinId: string, skinImage: string) => {

@@ -13,6 +13,7 @@ import {
   f_getOverlayPath,
   f_getSkinDefaultSuffix,
   f_getSkinPath,
+  f_getSkinSwapEnabled,
   f_getScreenshotPath,
 } from '@/utils/business';
 
@@ -32,6 +33,7 @@ export default () => {
     toolsPath,
     installedPath,
     injectionBackend,
+    skinSwapEnabled,
   } = useGlobalState();
 
   const handleDrawOpen = () => {
@@ -41,6 +43,7 @@ export default () => {
     skinPath.value = await f_getSkinPath();
     skinDefaultSuffix.value = await f_getSkinDefaultSuffix();
     injectionBackend.value = await f_getInjectionBackend();
+    skinSwapEnabled.value = await f_getSkinSwapEnabled();
     screenshotPath.value = await f_getScreenshotPath();
     multiKillCaptureEnabled.value = await f_getMultiKillCaptureEnabled();
     multiKillCaptureDelay.value = await f_getMultiKillCaptureDelay();

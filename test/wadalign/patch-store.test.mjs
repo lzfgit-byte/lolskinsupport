@@ -110,6 +110,7 @@ step('apply 写入后槽变了、其它字节不动', () => {
   const tail = slot.off + slot.csz;
   assert.ok(after.subarray(tail).equals(before.subarray(tail)), '槽后字节不应变');
   assert.ok(store.applied(), '应记录为已应用');
+  assert.ok(store.heldCount() === 1, 'apply 后应保留游戏 WAD 句柄（对局中还原不新开写句柄）');
 });
 
 step('重复 apply 抛 PatchError', () => {
@@ -120,6 +121,7 @@ step('restore 逐字节还原', () => {
   assert.equal(store.restore(), true);
   assert.ok(fs.readFileSync(wadPath).equals(before), '还原后应与应用前逐字节相同');
   assert.equal(store.applied(), false);
+  assert.equal(store.heldCount(), 0, '还原完成后保留的句柄应关掉');
 });
 
 step('记录原始字节丢了 → PatchRecordLost', () => {

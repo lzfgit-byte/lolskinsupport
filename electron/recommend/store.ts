@@ -22,16 +22,33 @@ export const championCachePath = (dir: string, championId: number): string =>
 export const kevxoChampionCachePath = (dir: string, championId: number): string =>
   path.join(dir, `kevxo-champion-${championId}.json`);
 
+/** 某英雄的出装/符文缓存文件路径（Blitz champion_builds_tags） */
+export const buildsCachePath = (dir: string, championId: number): string =>
+  path.join(dir, `blitz-builds-${championId}.json`);
+
+/** 某英雄 + 队列的 build 变体缓存路径（sr = 召唤峡谷单双排、aram = 经典斗魂竞技场）；
+ *  一个英雄每个队列一个文件，里面是按打法区分的多行变体 */
+export const buildVariantsCachePath = (dir: string, queueSlug: string, championId: number): string =>
+  path.join(dir, `blitz-builds-${queueSlug}-${championId}.json`);
+
+/** 静态符文表缓存路径（Blitz DataDragon 镜像 runes.json，按版本号缓存；版本不可变） */
+export const runesTableCachePath = (dir: string, version: string): string =>
+  path.join(dir, `blitz-runes-${version}.json`);
+
+/** 英雄 key 映射缓存路径（官方 DataDragon champion.json，按版本号缓存） */
+export const championKeysCachePath = (dir: string, version: string): string =>
+  path.join(dir, `champion-keys-${version}.json`);
+
 export interface CachedChampion {
   payload: ChampionRecommend;
   cachedAt: number;
 }
 
 /** 读指定文件的缓存；文件不存在 / 损坏都返回 null */
-const readCachedChampionAt = async (file: string): Promise<CachedChampion | null> => {
+const readCachedAt = async <T>(file: string): Promise<{ payload: T; cachedAt: number } | null> => {
   try {
     const text = await fs.readFile(file, 'utf-8');
-    const parsed = JSON.parse(text) as CachedChampion;
+    const parsed = JSON.parse(text) as { payload: T; cachedAt: number };
     if (!parsed || typeof parsed !== 'object' || !parsed.payload || typeof parsed.cachedAt !== 'number') {
       return null;
     }
@@ -42,29 +59,87 @@ const readCachedChampionAt = async (file: string): Promise<CachedChampion | null
 };
 
 /** 写缓存到指定文件：先写 .tmp 再改名，避免留下半个文件（与 json-config 同一做法） */
-const writeCachedChampionAt = async (file: string, payload: ChampionRecommend): Promise<void> => {
+const writeCachedAt = async <T>(file: string, payload: T): Promise<void> => {
   await fs.mkdir(path.dirname(file), { recursive: true });
   const temp = `${file}.tmp`;
-  const cached: CachedChampion = { payload, cachedAt: Date.now() };
+  const cached = { payload, cachedAt: Date.now() };
   await fs.writeFile(temp, JSON.stringify(cached), 'utf-8');
   await fs.rename(temp, file);
 };
 
 /** 读 Blitz 缓存；文件不存在 / 损坏都返回 null */
 export const readCachedChampion = (dir: string, championId: number): Promise<CachedChampion | null> =>
-  readCachedChampionAt(championCachePath(dir, championId));
+  readCachedAt<ChampionRecommend>(championCachePath(dir, championId));
 
 /** 写 Blitz 缓存 */
 export const writeCachedChampion = (dir: string, championId: number, payload: ChampionRecommend): Promise<void> =>
-  writeCachedChampionAt(championCachePath(dir, championId), payload);
+  writeCachedAt(championCachePath(dir, championId), payload);
 
 /** 读官方源（kevxo）缓存 */
 export const readCachedKevxoChampion = (dir: string, championId: number): Promise<CachedChampion | null> =>
-  readCachedChampionAt(kevxoChampionCachePath(dir, championId));
+  readCachedAt<ChampionRecommend>(kevxoChampionCachePath(dir, championId));
 
 /** 写官方源（kevxo）缓存 */
 export const writeCachedKevxoChampion = (dir: string, championId: number, payload: ChampionRecommend): Promise<void> =>
-  writeCachedChampionAt(kevxoChampionCachePath(dir, championId), payload);
+  writeCachedAt(kevxoChampionCachePath(dir, championId), payload);
+
+/** 读出装/符文缓存 */
+export const readCachedBuilds = (
+  dir: string,
+  championId: number
+): Promise<{ payload: import('./builds').BuildsView; cachedAt: number } | null> =>
+  readCachedAt<import('./builds').BuildsView>(buildsCachePath(dir, championId));
+
+/** 写出装/符文缓存 */
+export const writeCachedBuilds = (
+  dir: string,
+  championId: number,
+  payload: import('./builds').BuildsView
+): Promise<void> => writeCachedAt(buildsCachePath(dir, championId), payload);
+
+/** 读 build 变体缓存（按队列区分） */
+export const readCachedBuildVariants = (
+  dir: string,
+  queueSlug: string,
+  championId: number
+): Promise<{ payload: import('./builds').BuildVariant[]; cachedAt: number } | null> =>
+  readCachedAt<import('./builds').BuildVariant[]>(buildVariantsCachePath(dir, queueSlug, championId));
+
+/** 写 build 变体缓存（按队列区分） */
+export const writeCachedBuildVariants = (
+  dir: string,
+  queueSlug: string,
+  championId: number,
+  payload: import('./builds').BuildVariant[]
+): Promise<void> => writeCachedAt(buildVariantsCachePath(dir, queueSlug, championId), payload);
+
+/** 读静态符文表缓存 */
+export const readCachedRunesTable = (
+  dir: string,
+  version: string
+): Promise<{ payload: import('./game-import').CachedRunesTablePayload; cachedAt: number } | null> =>
+  readCachedAt<import('./game-import').CachedRunesTablePayload>(runesTableCachePath(dir, version));
+
+/** 写静态符文表缓存 */
+export const writeCachedRunesTable = (
+  dir: string,
+  version: string,
+  payload: import('./game-import').CachedRunesTablePayload
+): Promise<void> => writeCachedAt(runesTableCachePath(dir, version), payload);
+
+/** 读英雄 key 映射缓存 */
+export const readCachedChampionKeys = (
+  dir: string,
+  version: string
+): Promise<{ payload: import('./game-import').CachedChampionKeysPayload; cachedAt: number } | null> =>
+  readCachedAt<import('./game-import').CachedChampionKeysPayload>(championKeysCachePath(dir, version));
+
+/** 写英雄 key 映射缓存 */
+export const writeCachedChampionKeys = (
+  dir: string,
+  version: string,
+  payload: import('./game-import').CachedChampionKeysPayload
+): Promise<void> => writeCachedAt(championKeysCachePath(dir, version), payload);
 
 /** 缓存是否还在有效期内 */
 export const isFresh = (cached: CachedChampion, now: number, maxAgeMs: number): boolean =>

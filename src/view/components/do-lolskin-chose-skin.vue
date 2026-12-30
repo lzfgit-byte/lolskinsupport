@@ -100,6 +100,9 @@
           </div>
         </section>
 
+        <!-- 出装/符文推荐（Blitz 数据，模式跟当前对局走） -->
+        <BuildRecommend :hero-id="heroId"></BuildRecommend>
+
         <!-- 底部平铺操作按钮栏 -->
         <footer class="bottom-actions-bar">
           <a-button class="action-btn-ghost" @click="doMkCurrentHero">
@@ -124,6 +127,7 @@
   import { message } from 'ant-design-vue';
   import type { heroInfo, skinInfo } from '@/type/type';
   import useGlobalState, { LogUtil } from '@/hooks/use-global-state';
+  import BuildRecommend from './build-recommend.vue';
   import { fetchJsonWithCache, heroSkinsCacheKey, LOL_DATA } from '@/utils/remote-cache';
   import {
     f_autoBuildSkin,
@@ -649,7 +653,7 @@
   /* 右侧容器：大图展示 + 底部按钮 */
   .main-preview-container {
     display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: minmax(0, 1fr) auto auto;
     gap: 14px;
     min-height: 0;
   }

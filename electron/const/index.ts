@@ -62,6 +62,13 @@ export const INJECTION_BACKEND = 'INJECTION_BACKEND';
 export type InjectionBackend = 'wadalign' | 'ltk';
 export const defaultInjectionBackend: InjectionBackend = 'wadalign';
 /**
+ * 换肤总开关（electron/export/skin-swap-settings.ts）：
+ * 关闭后「使用皮肤 / 注入全部皮肤」不再把补丁写进游戏 WAD，关闭开关时把
+ * 已生效的补丁还原。默认启用；配置里缺键或值不是布尔时回退默认。
+ */
+export const SKIN_SWAP_ENABLED = 'SKIN_SWAP_ENABLED';
+export const defaultSkinSwapEnabled = true;
+/**
  * 海克斯大乱斗游戏内推荐（electron/recommend/，渲染统一走 Blitz DLL）：
  * - RECOMMEND_ENABLED：总开关（默认开）；
  * - RECOMMEND_SOURCE：数据源 auto（官方优先、无则回退 Blitz）/ official / blitz；

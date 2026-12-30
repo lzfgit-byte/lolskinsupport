@@ -28,6 +28,29 @@ import {
   fetchKevxoChampionTiers,
   loadChampionTiers
 } from './.tmp/recommend/sources.mjs';
+import {
+  buildAramView,
+  fetchChampionBuilds,
+  loadChampionBuilds,
+  parseChampionBuildsJson,
+  parseChampionBuildsVariantsJson
+} from './.tmp/recommend/builds.mjs';
+import {
+  ITEM_FILE_PREFIX,
+  RUNE_PAGE_PREFIX,
+  buildLoadoutPatch,
+  buildPlaystyleItemSets,
+  buildRunePageIds,
+  buildTierItemSets,
+  loadChampionKeys,
+  loadRunesTable,
+  normalizeChampionKey,
+  parseChampionKeysJson,
+  parseRunesTableJson,
+  pickLoadoutPage,
+  resolveRecommendedConfigDir,
+  writeRecommendedItemSets
+} from './.tmp/recommend/game-import.mjs';
 import { KEVXO_BASE, parseKevxoChampionJson } from './.tmp/recommend/kevxo.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -479,4 +502,317 @@ assert.equal(
   null
 );
 
-console.log('recommend:test 全部通过');
+// ===== 10. 出装/符文推荐（builds）=====
+const buildsFixture = JSON.parse(
+  fs.readFileSync(path.join(here, 'fixtures', 'recommend', 'blitz-champion-builds-3.json'), 'utf-8')
+);
+{
+  // 解析：多行取 games 最多的行；各块都有上限/去重
+  const view = parseChampionBuildsJson(buildsFixture, 3);
+  assert.ok(view);
+  assert.equal(view.mode, 'sr');
+  assert.equal(view.patch, '16.24');
+  assert.ok(view.core.length >= 1 && view.core.length <= 3);
+  assert.ok(
+    view.core[0].itemIds.length >= 1 && view.core[0].itemIds.every((n) => Number.isFinite(n) && n > 0)
+  );
+  assert.ok(view.starting.length <= 2);
+  assert.ok(view.situational.length <= 8);
+  const seen = new Set(view.situational.map((s) => s.itemId));
+  assert.equal(seen.size, view.situational.length, '情境装应去重');
+  assert.ok(view.spells.length >= 1 && view.spells.length <= 2);
+  assert.ok(view.runes.length >= 8, '符文列表保留全量候选（导入页要按槽位挑）');
+  assert.ok(view.runes.every((r) => Number.isFinite(r.runeId) && Number.isFinite(r.treeId)));
+  assert.equal(view.keystone?.runeId, 8230, '基石取数组里场次最高的候选');
+  assert.equal(view.keystone?.treeId, 8200);
+  assert.ok(view.shards.length <= 3);
+  assert.ok(Array.isArray(view.skillOrder) && view.skillOrder.length > 0);
+  assert.ok(view.skillOrder.every((n) => n >= 1 && n <= 4), '加点只该有 1-4（Q/W/E/R）');
+
+  // 抓取：URL 带峡谷单双排队列名；没有数据时返回 null
+  let seenUrl = '';
+  const fetched = await fetchChampionBuilds(3, {
+    fetchImpl: async (url) => {
+      seenUrl = url;
+      return { ok: true, status: 200, json: async () => buildsFixture };
+    }
+  });
+  assert.ok(fetched);
+  assert.ok(seenUrl.includes('queue_id=RANKED_SOLO_5X5'), `URL 应带队列名：${seenUrl}`);
+  assert.equal(
+    await fetchChampionBuilds(3, {
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => ({ data: [] }) })
+    }),
+    null
+  );
+}
+{
+  // 缓存：首次抓取写缓存；命中新鲜缓存不请求；抓取失败回退过期缓存
+  const dir = tmpDir();
+  const okFetch = async () => ({ ok: true, status: 200, json: async () => buildsFixture });
+  const first = await loadChampionBuilds(3, { fetchImpl: okFetch, cacheDir: dir });
+  assert.ok(first && first.fromCache === false);
+  const second = await loadChampionBuilds(3, {
+    fetchImpl: async () => {
+      throw new Error('net down');
+    },
+    cacheDir: dir
+  });
+  assert.ok(second && second.fromCache === true, '抓取失败应回退缓存');
+  const stale = await loadChampionBuilds(3, {
+    fetchImpl: async () => {
+      throw new Error('net down');
+    },
+    cacheDir: dir,
+    now: () => Date.now() + DEFAULT_MAX_AGE_MS + 60_000
+  });
+  assert.ok(stale && stale.fromCache === true, '过期缓存也应兜底');
+}
+{
+  // ARAM 视图：装备分级转数组、tier 升序、命运武器照抄
+  const rec = await fetchBlitzChampionTiers(3, {
+    fetchImpl: async () => ({ ok: true, status: 200, json: async () => fixture })
+  });
+  const view = buildAramView(rec);
+  assert.equal(view.mode, 'aram');
+  assert.ok(view.items.length > 0);
+  for (let i = 1; i < view.items.length; i++) {
+    assert.ok(view.items[i - 1].tier <= view.items[i].tier, 'items 应 tier 升序');
+  }
+  assert.equal(view.weapons.length, rec.weapons.length);
+  assert.deepEqual(view.core, []);
+}
+
+console.log('recommend:test builds 段全部通过');
+
+// ===== 11. 出装/符文自动导入游戏（game-import）=====
+const runesTableFixture = JSON.parse(
+  fs.readFileSync(path.join(here, 'fixtures', 'recommend', 'blitz-runes-16.24.json'), 'utf-8')
+);
+{
+  // 静态符文表：5 棵树 × 4 槽位，槽位 0 是基石行
+  const table = parseRunesTableJson(runesTableFixture);
+  assert.ok(table);
+  assert.deepEqual(table.byRune['8230'], { tree: 8200, slot: 0 });
+  assert.deepEqual(table.byRune['8226'], { tree: 8200, slot: 1 });
+  assert.deepEqual(table.byRune['8473'], { tree: 8400, slot: 2 });
+  assert.ok(Object.keys(table.byRune).length > 50);
+
+  // 盖伦页：基石 8230 + 小符文 8226/8210/8237 + 次树 8400（场次最多）8401/8473 + 碎片 5008/5008/5011
+  const view = parseChampionBuildsJson(buildsFixture, 3);
+  assert.ok(view);
+  const page = buildRunePageIds(view, table);
+  assert.ok(page);
+  assert.equal(page.primaryTreeId, 8200);
+  assert.equal(page.subTreeId, 8400);
+  assert.deepEqual(page.perkIds, [8230, 8226, 8210, 8237, 8401, 8473, 5008, 5008, 5011]);
+  assert.equal(page.fullPage.length, 11);
+  assert.equal(page.fullPage[0], 8200);
+  assert.equal(page.fullPage[5], 8400);
+  // 静态表不在场时信任数据的 index（本夹具校验没滤掉任何首选，结果一致）
+  assert.deepEqual(buildRunePageIds(view, null)?.perkIds, page.perkIds);
+  // 页面不完整 → null（不往客户端写半套）
+  assert.equal(buildRunePageIds({ ...view, keystone: null }, table), null);
+  assert.equal(buildRunePageIds({ ...view, shards: view.shards.slice(0, 2) }, table), null);
+  assert.equal(buildRunePageIds({ ...view, runes: view.runes.filter((r) => r.treeId !== 8200) }, table), null);
+}
+{
+  // 符文页选择：空 → 第 1 页；被占 → 下一个空页；优先复用自己的 LSS 页；全满 → null
+  assert.deepEqual(pickLoadoutPage({}), { pageNumber: 1, order: '1' });
+  assert.deepEqual(
+    pickLoadoutPage({ MASTERY_PAGE_1_MASTERY_1: {}, MASTERY_PAGE_2_MASTERY_1: {} }),
+    { pageNumber: 3, order: '3' }
+  );
+  assert.deepEqual(
+    pickLoadoutPage({ MASTERY_PAGE_1_NAME: { data: { name: '自定义页', order: '1' } } }),
+    { pageNumber: 2, order: '2' },
+    '有名字的页也算占用'
+  );
+  assert.deepEqual(
+    pickLoadoutPage({
+      MASTERY_PAGE_1_MASTERY_1: {},
+      MASTERY_PAGE_2_NAME: { data: { name: `${RUNE_PAGE_PREFIX} 盖伦`, order: '7' } },
+      MASTERY_PAGE_3_NAME: { data: { name: `${RUNE_PAGE_PREFIX} 安妮`, order: '2' } }
+    }),
+    { pageNumber: 3, order: '2' },
+    '应复用 order 最小的 LSS 页'
+  );
+  const full = {};
+  for (let i = 1; i <= 20; i += 1) full[`MASTERY_PAGE_${i}_MASTERY_1`] = {};
+  assert.equal(pickLoadoutPage(full), null);
+}
+{
+  // PATCH 体：激活目标页、清掉该页旧槽位、写入新符文、不碰其它页
+  const old = {
+    MASTERY_PAGE_1_NAME: { data: { name: `${RUNE_PAGE_PREFIX} 旧`, order: '1' } },
+    MASTERY_PAGE_1_MASTERY_1: { itemId: 999 },
+    MASTERY_PAGE_1_MASTERY_2: { itemId: 998 },
+    ACTIVE_MASTERY_PAGE: { itemId: 5 }
+  };
+  const next = buildLoadoutPatch(
+    old,
+    { pageNumber: 1, order: '1' },
+    [8230, 8226, 8210, 8237, 8401, 8473, 5008, 5008, 5011],
+    `${RUNE_PAGE_PREFIX} 盖伦`
+  ).loadout;
+  assert.equal(next.ACTIVE_MASTERY_PAGE.itemId, 1);
+  assert.equal(next.MASTERY_PAGE_1_NAME.data.name, `${RUNE_PAGE_PREFIX} 盖伦`);
+  assert.equal(next.MASTERY_PAGE_1_MASTERY_1.itemId, 8230);
+  assert.equal(next.MASTERY_PAGE_1_MASTERY_2.itemId, 8226);
+  assert.equal(next.MASTERY_PAGE_1_MASTERY_9.itemId, 5011);
+  assert.equal(next.MASTERY_PAGE_1_MASTERY_10, undefined);
+}
+{
+  // 物品组：每个打法一个组（Blitz 的做法：build_id 打法标签各写一组、下拉里并列可切换）
+  const variants = parseChampionBuildsVariantsJson(buildsFixture, 3);
+  assert.ok(variants && variants.length === 3, '盖伦夹具是 3 个打法行');
+  // 按场次降序：AP(243994) > Tank(220022) > AP, Bruiser(46160)
+  assert.deepEqual(variants.map((v) => v.tag), ['AP', 'Tank', 'AP, Bruiser']);
+  const sets = buildPlaystyleItemSets(variants, 'Galio', '盖伦', 'LSS 推荐');
+  assert.equal(sets.length, 3);
+  assert.deepEqual(
+    sets.map((s) => s.title),
+    ['LSS 推荐 · AP 盖伦', 'LSS 推荐 · Tank 盖伦', 'LSS 推荐 · AP, Bruiser 盖伦']
+  );
+  // 第一组（场次最多）sortrank 最高、做默认组；之后严格递减
+  assert.equal(sets[0].sortrank, 1000000000);
+  assert.ok(sets[0].sortrank > sets[1].sortrank && sets[1].sortrank > sets[2].sortrank);
+  for (const set of sets) {
+    assert.equal(set.championKey, 'Galio');
+    assert.equal(set.priority, true);
+    const blockTypes = set.blocks.map((b) => b.type);
+    assert.ok(blockTypes.includes('核心出装顺序'), '每个打法组都有核心出装顺序块');
+    for (const block of set.blocks) {
+      assert.ok(block.items.length > 0);
+      for (const item of block.items) {
+        assert.equal(typeof item.id, 'string');
+        assert.match(item.id, /^\d+$/);
+        assert.equal(item.count, 1);
+      }
+    }
+  }
+  // KIWI 主路径：450 的 build 行 + 命运之武器装备（武器来自评级表、各打法共用）
+  const kiwiSets = buildPlaystyleItemSets(variants, 'Galio', '盖伦', 'LSS 评级', [
+    { itemId: 6621, rank: 2 },
+    { itemId: 4646, rank: 1 }
+  ]);
+  assert.equal(kiwiSets.length, 3);
+  assert.ok(kiwiSets[0].title.startsWith('LSS 评级 · '));
+  assert.equal(kiwiSets[0].blocks[kiwiSets[0].blocks.length - 1].type, '命运之武器装备');
+  assert.deepEqual(
+    kiwiSets[0].blocks[kiwiSets[0].blocks.length - 1].items.map((i) => Number(i.id)),
+    [4646, 6621],
+    '命运武器按 rank 升序'
+  );
+  // KIWI 回退：450 没有行时按评级分块（S/A/B）+ 命运之武器装备
+  const view = parseChampionBuildsJson(buildsFixture, 3);
+  const tierView = {
+    ...view,
+    mode: 'aram',
+    items: [
+      { itemId: 3070, tier: 1, grade: 'S' },
+      { itemId: 3089, tier: 2, grade: 'A' },
+      { itemId: 4645, tier: 3, grade: 'B' },
+      { itemId: 1054, tier: 4, grade: 'D' }
+    ],
+    weapons: [
+      { itemId: 6621, rank: 2 },
+      { itemId: 4646, rank: 1 }
+    ]
+  };
+  const tierSets = buildTierItemSets(tierView, 'Galio', '盖伦');
+  assert.equal(tierSets.length, 1);
+  assert.deepEqual(
+    tierSets[0].blocks.map((b) => b.type),
+    ['S级装备', 'A级装备', 'B级装备', '命运之武器装备'],
+    'S/A/B 各自成块；tier 4（D）不导入'
+  );
+  assert.deepEqual(tierSets[0].blocks[0].items.map((i) => Number(i.id)), [3070]);
+  assert.deepEqual(tierSets[0].blocks[1].items.map((i) => Number(i.id)), [3089]);
+  assert.deepEqual(tierSets[0].blocks[2].items.map((i) => Number(i.id)), [4645]);
+  assert.deepEqual(tierSets[0].blocks[3].items.map((i) => Number(i.id)), [4646, 6621], '命运武器按 rank 升序');
+}
+{
+  // championKey：DataDragon 解析 + alias 兜底（Wukong 特例 → MonkeyKing）
+  assert.equal(normalizeChampionKey('Wukong'), 'MonkeyKing');
+  assert.equal(normalizeChampionKey("Kai'Sa"), 'Kaisa');
+  assert.equal(normalizeChampionKey('Jarvan IV'), 'JarvanIV');
+  assert.equal(parseChampionKeysJson({ data: { Galio: { key: '3' }, MonkeyKing: { key: '62' } } })['3'], 'Galio');
+  assert.equal(parseChampionKeysJson({ data: { Galio: { key: '3' } } })['62'], undefined);
+  assert.equal(parseChampionKeysJson({ data: {} }), null);
+}
+{
+  // 写文件：先清掉全部工具写的旧物品组（!!! 前缀，含 !!!blitz-），无前缀文件保留；
+  // Config 目录按 GAME_PATH 推导
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lss-import-'));
+  const root = path.join(tmp, 'League of Legends');
+  const gamePath = path.join(root, 'Game');
+  fs.mkdirSync(path.join(root, 'Config', 'Global', 'Recommended'), { recursive: true });
+  fs.mkdirSync(gamePath, { recursive: true });
+  fs.writeFileSync(path.join(root, 'Config', 'Global', 'Recommended', '!!!blitz-0.json'), '{}');
+  fs.writeFileSync(path.join(root, 'Config', 'Global', 'Recommended', `${ITEM_FILE_PREFIX}9.json`), '{}');
+  fs.writeFileSync(path.join(root, 'Config', 'Global', 'Recommended', 'client-own.json'), '{}');
+  const configDir = resolveRecommendedConfigDir(gamePath);
+  assert.equal(configDir, path.join(root, 'Config'));
+  const oneSet = {
+    title: 't',
+    championKey: 'Galio',
+    map: 'any',
+    mode: 'any',
+    type: 'custom',
+    priority: true,
+    sortrank: 1,
+    blocks: []
+  };
+  assert.equal(writeRecommendedItemSets([oneSet], configDir), 1);
+  const names = fs.readdirSync(path.join(configDir, 'Global', 'Recommended')).sort();
+  assert.deepEqual(
+    names,
+    [`${ITEM_FILE_PREFIX}0.json`, 'client-own.json'],
+    '旧 !!!blitz- 与 !!!lss- 都清掉，无前缀文件保留'
+  );
+  assert.equal(writeRecommendedItemSets([oneSet, { ...oneSet, title: 't2' }], configDir), 2);
+  const names2 = fs.readdirSync(path.join(configDir, 'Global', 'Recommended')).sort();
+  assert.deepEqual(names2, [`${ITEM_FILE_PREFIX}0.json`, `${ITEM_FILE_PREFIX}1.json`, 'client-own.json']);
+  // Config 目录不存在但客户端根目录（有 LeagueClient.exe）存在 → 推导到根目录的 Config
+  const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lss-import2-'));
+  fs.mkdirSync(path.join(tmp2, 'Game'), { recursive: true });
+  fs.writeFileSync(path.join(tmp2, 'LeagueClient.exe'), '');
+  assert.equal(resolveRecommendedConfigDir(path.join(tmp2, 'Game')), path.join(tmp2, 'Config'));
+  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.rmSync(tmp2, { recursive: true, force: true });
+}
+{
+  // 静态表/英雄 key 缓存：首次抓取写缓存、命中缓存不重拉、抓取失败回退旧版本缓存
+  const dir = tmpDir();
+  let fetchCount = 0;
+  const fakeFetch = async (url) => {
+    fetchCount += 1;
+    const text = String(url);
+    if (text.endsWith('versions.json')) return { ok: true, status: 200, json: async () => ['16.24.1'] };
+    if (text.includes('runes.json')) return { ok: true, status: 200, json: async () => runesTableFixture };
+    if (text.includes('champion.json')) {
+      return { ok: true, status: 200, json: async () => ({ data: { Galio: { key: '3' } } }) };
+    }
+    return { ok: false, status: 404 };
+  };
+  const table = await loadRunesTable('16.24', { fetchImpl: fakeFetch, cacheDir: dir });
+  assert.ok(table);
+  assert.equal(fetchCount, 2, '首次应拉 versions + runes 两个请求');
+  const cached = await loadRunesTable('16.24', { fetchImpl: fakeFetch, cacheDir: dir });
+  assert.equal(fetchCount, 3, '符文表应命中缓存不重拉');
+  assert.deepEqual(cached.byRune['8230'], { tree: 8200, slot: 0 });
+  const keys = await loadChampionKeys('16.24', { fetchImpl: fakeFetch, cacheDir: dir });
+  assert.deepEqual(keys, { '3': 'Galio' });
+  // 抓取全失败 → 回退到缓存里的旧版本（16.25 没缓存，回退 16.24.1）
+  const stale = await loadRunesTable('16.25', {
+    fetchImpl: async () => {
+      throw new Error('net down');
+    },
+    cacheDir: dir
+  });
+  assert.ok(stale, '抓取失败应回退旧版本缓存');
+  assert.deepEqual(stale.byRune['8230'], { tree: 8200, slot: 0 });
+}
+
+console.log('recommend:test game-import 段全部通过');
