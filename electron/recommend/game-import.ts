@@ -46,8 +46,22 @@ import type { BuildsView, BuildRuneEntry, BuildVariant } from './builds';
 import type { SourceDeps } from './sources';
 import type { WeaponEntry } from './types';
 
-/** 我们写的符文页名字前缀（Blitz 用「Blitz:」，分开互不遮蔽） */
+/** 旧符文页名字前缀（清理时兼容识别旧页；新页名不带前缀，见 buildRunePages） */
 export const RUNE_PAGE_PREFIX = 'LSS:';
+/** Blitz 软件写的符文页前缀（清理时一并删掉） */
+export const BLITZ_PAGE_PREFIX = 'Blitz:';
+/**
+ * 主/次树 ID → 中文名（页名「英雄(主树/次树)」用）。只有这 5 个主树；与客户端
+ * primaryStyleName/secondaryStyleName 一致（实测 8000 精密 / 8300 启迪 / 8400 坚决）。
+ */
+export const TREE_CN_NAMES: Readonly<Record<number, string>> = {
+  8000: '精密',
+  8100: '统治',
+  8200: '巫师',
+  8300: '启迪',
+  8400: '坚决'
+};
+const treeCnName = (treeId: number): string => TREE_CN_NAMES[treeId] ?? String(treeId);
 /** 我们写的物品组文件名前缀（Blitz 用 !!!blitz-） */
 export const ITEM_FILE_PREFIX = '!!!lss-';
 /** 客户端符文页上限（与 Blitz 一致：1..20） */
@@ -191,6 +205,58 @@ export const buildRunePageIds = (view: BuildsView, table: RunesTable | null): Ru
     ...perkIds.slice(6, 9)
   ];
   return { primaryTreeId, subTreeId, perkIds, fullPage };
+};
+
+export interface NamedRunePage extends RunePageIds {
+  /** 页名「<英雄名>(<主树>/<次树>)」（用户拍板：有意义、不带 LSS 前缀） */
+  name: string;
+}
+
+/**
+ * 从多个 build 变体组装符文页（2026-12-30 改多套：用户拍板「每个英雄的符文推荐不止一个」）。
+ * 每个变体各组装一页、按 9 个符文 ID 去重（相同组合只留场次最高的那页），页名「英雄(主树/次树)」、
+ * 同名追加序号。顺序保持变体顺序（最热门在前 = 默认页，由调用方最后导入激活）。
+ */
+export const buildRunePages = (
+  views: readonly BuildsView[],
+  championName: string,
+  table: RunesTable | null
+): NamedRunePage[] => {
+  const seen = new Set<string>();
+  const pages: NamedRunePage[] = [];
+  for (const view of views) {
+    const page = buildRunePageIds(view, table);
+    if (!page) continue;
+    const key = page.perkIds.join(',');
+    if (seen.has(key)) continue;
+    seen.add(key);
+    pages.push({ ...page, name: '' });
+  }
+  const used = new Set<string>();
+  for (const page of pages) {
+    const base = `${championName}(${treeCnName(page.primaryTreeId)}/${treeCnName(page.subTreeId)})`;
+    let name = base;
+    let n = 2;
+    while (used.has(name)) {
+      name = `${base} ${n}`;
+      n += 1;
+    }
+    used.add(name);
+    page.name = name;
+  }
+  return pages;
+};
+
+/**
+ * 清理时判断符文页名是否「工具生成」（2026-12-30）：旧「LSS:」页、Blitz 的「Blitz:」页、
+ * 新格式「英雄(主树/次树)」（括号内两段都是已知树名）。用户手动建的页名不匹配、不会被删。
+ */
+export const isManagedRunePageName = (name: string): boolean => {
+  if (name.startsWith(RUNE_PAGE_PREFIX) || name.startsWith(BLITZ_PAGE_PREFIX)) return true;
+  const m = name.match(/\(([^()]+)\/([^()]+)\)$/);
+  if (!m) return false;
+  const treeNames = new Set(Object.values(TREE_CN_NAMES));
+  return treeNames.has(m[1]) && treeNames.has(m[2]);
 };
 
 export interface RecommendedItemBlock {

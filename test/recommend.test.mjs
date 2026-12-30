@@ -42,7 +42,9 @@ import {
   buildLoadoutPatch,
   buildPlaystyleItemSets,
   buildRunePageIds,
+  buildRunePages,
   buildTierItemSets,
+  isManagedRunePageName,
   loadChampionKeys,
   loadRunesTable,
   normalizeChampionKey,
@@ -616,6 +618,34 @@ const runesTableFixture = JSON.parse(
   assert.equal(buildRunePageIds({ ...view, keystone: null }, table), null);
   assert.equal(buildRunePageIds({ ...view, shards: view.shards.slice(0, 2) }, table), null);
   assert.equal(buildRunePageIds({ ...view, runes: view.runes.filter((r) => r.treeId !== 8200) }, table), null);
+}
+{
+  // buildRunePages：多套去重 + 页名「英雄(主树/次树)」（中文树名、不带 LSS 前缀）+ 同名加序号
+  const table = parseRunesTableJson(runesTableFixture);
+  const view = parseChampionBuildsJson(buildsFixture, 3); // 盖伦：主 8200 巫师 / 次 8400 坚决
+  assert.ok(view && table);
+
+  // 相同 view 去重成一页；页名用中文树名
+  const pages = buildRunePages([view, view], '盖伦', table);
+  assert.equal(pages.length, 1);
+  assert.equal(pages[0].name, '盖伦(巫师/坚决)');
+  assert.deepEqual(pages[0].perkIds, [8230, 8226, 8210, 8237, 8401, 8473, 5008, 5008, 5011]);
+
+  // 不同符文组合（改碎片）→ 两页；同树名冲突 → 第二页追加序号
+  const view2 = { ...view, shards: view.shards.map((s, i) => ({ ...s, shardId: 5000 + i })) };
+  const pages2 = buildRunePages([view, view2], '盖伦', table);
+  assert.equal(pages2.length, 2);
+  assert.equal(pages2[0].name, '盖伦(巫师/坚决)');
+  assert.equal(pages2[1].name, '盖伦(巫师/坚决) 2');
+  assert.notDeepEqual(pages2[0].perkIds, pages2[1].perkIds);
+
+  // isManagedRunePageName：旧 LSS/Blitz 前缀 + 新格式「英雄(树/树)」算工具页；手动页名不算
+  assert.ok(isManagedRunePageName('LSS: 盖伦'));
+  assert.ok(isManagedRunePageName('Blitz: 圣枪游侠 ADC'));
+  assert.ok(isManagedRunePageName('盖伦(巫师/坚决)'));
+  assert.ok(!isManagedRunePageName('我的符文页'));
+  assert.ok(!isManagedRunePageName('盖伦(巫师/乱写)'));
+  assert.ok(!isManagedRunePageName('盖伦'));
 }
 {
   // 符文页选择：空 → 第 1 页；被占 → 下一个空页；优先复用自己的 LSS 页；全满 → null

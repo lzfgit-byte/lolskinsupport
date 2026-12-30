@@ -35,23 +35,21 @@ import {
   buildAramView,
   loadChampionBuilds,
   loadChampionBuildVariants,
+  type BuildVariant,
   type BuildsView
 } from './builds';
 import {
-  buildLoadoutPatch,
   buildPlaystyleItemSets,
-  buildRunePageIds,
+  buildRunePages,
   buildTierItemSets,
+  isManagedRunePageName,
   loadChampionKeys,
   loadRunesTable,
   normalizeChampionKey,
-  pickLoadoutPage,
   resolveRecommendedConfigDir,
   writeRecommendedItemSets,
-  MAX_RUNE_PAGES,
-  RUNE_PAGE_PREFIX,
-  type RecommendedItemSet,
-  type RunePageIds
+  type NamedRunePage,
+  type RecommendedItemSet
 } from './game-import';
 import type { ChampionRecommend, RecommendSettingsView } from './types';
 
@@ -62,6 +60,8 @@ class RecommendService {
   private recommend: ChampionRecommend | null = null;
   /** 并发加载序号：只接受最新一次的加载结果 */
   private loadSeq = 0;
+  /** 导入串行链（见 queueImport）：把并发的导入排成队列，避免竞态出重复符文页 */
+  private importChain: Promise<void> = Promise.resolve();
 
   /** 挂事件监听。main/index.ts 在 createWindow 之后调用一次 */
   init(): void {
@@ -134,9 +134,14 @@ class RecommendService {
     }
     this.queueId = queueId;
     this.championId = championId;
-    // 出装/符文自动导入进游戏（用户拍板）：英雄锁定就写物品组 + 符文页
+    // 出装/符文自动导入进游戏（用户拍板）：英雄锁定就写物品组 + 符文页。
+    // 入口日志（2026-12-30 加）：以前导入没跑时一行日志都没有，分不清「champion-selected
+    // 没触发」还是「跑了但抓数据落空」；现在先记英雄与队列号，再记开关状态。
+    blitzDebugLog(`import: 英雄锁定 → ${championId}（queue ${queueId ?? '未知'}）`);
     if (getRecommendEnabled()) {
-      void this.importToGame(championId);
+      this.queueImport(championId);
+    } else {
+      blitzDebugLog('import: 推荐开关关着，跳过导入');
     }
     if (!isKiwiQueue(queueId)) {
       this.recommend = null;
@@ -166,6 +171,13 @@ class RecommendService {
       // waitForGameProcess 轮询兜底，就算相位没触发，轮询也会接管。
       if (getRecommendEnabled() && isKiwiQueue(this.queueId) && this.championId) {
         void this.loadForChampion(this.championId);
+      }
+      // 补一次出装/符文导入（2026-12-30 修符文没应用）：选人阶段锁定英雄时写的符文页，
+      // 激活页可能被客户端锁定时的存档改回用户自己的页（符文还在我们写的页上、但没激活）。
+      // 游戏开始后客户端不会再写符文页，这里按当前英雄把物品组 + 符文页重写一遍保底
+      // （幂等；SR 重写符文页并重新激活，KIWI 只重写物品组）。串行触发，避免重复页。
+      if (getRecommendEnabled() && this.championId) {
+        this.queueImport(this.championId);
       }
     }
   }
@@ -326,9 +338,9 @@ class RecommendService {
 
   /**
    * 出装/符文推荐自动导入进游戏（用户拍板 2026-12-29：「出装推荐自动全部加到游戏里，
-   * 符文默认使用第一个」）。装备写客户端 Config\Global\Recommended（!!!lss-*.json）；
-   * 符文（仅召唤峡谷，海克斯大乱斗没有）走 LCU 写「LSS: <英雄>」页并激活。
-   * 全程失败只记日志（blitzDebugLog + 控制台），不影响主流程。
+   * 符文默认使用第一个」；2026-12-30 符文改多套：每个不同组合一页、页名「英雄(主树/次树)」）。
+   * 装备写客户端 Config\Global\Recommended（!!!lss-*.json）；符文（仅召唤峡谷，海克斯大乱斗
+   * 没有）走 LCU perks API 写页并激活默认页。全程失败只记日志，不影响主流程。
    */
   private async importToGame(championId: number): Promise<void> {
     try {
@@ -336,24 +348,26 @@ class RecommendService {
       const championKey = await this.resolveChampionKey(championId);
       const queueId = await this.readQueueId();
       const sets: RecommendedItemSet[] = [];
-      let runeView: BuildsView | null = null;
+      const runeViews: BuildsView[] = [];
       if (isKiwiQueue(queueId)) {
         // 海克斯大乱斗：builds 接口没有 KIWI 行（恒 0 条），物品组借用经典斗魂竞技场
         // （450）的 build 行，每个打法一组；命运武器仍来自评级表（aram_mayhem_champion）。
         // 450 也没有行时回退评级分块（S/A/B）。
         const tierView = await this.getBuilds(championId);
-        const variants = await loadChampionBuildVariants(championId, ARAM_BUILDS_QUEUE_GQL, {}).catch(() => null);
+        const variants = await this.loadVariantsWithRetry(championId, ARAM_BUILDS_QUEUE_GQL);
         if (variants?.length && tierView) {
           sets.push(...buildPlaystyleItemSets(variants, championKey, championName, tierView.weapons));
         } else if (tierView) {
           sets.push(...buildTierItemSets(tierView, championKey, championName));
         }
       } else {
-        // 召唤峡谷：每个打法（build_id 标签）一个物品组；符文仍取最热门一行
-        const variants = await loadChampionBuildVariants(championId, SR_BUILDS_QUEUE_GQL, {}).catch(() => null);
+        // 召唤峡谷：每个打法（build_id 标签）一个物品组；符文每个不同组合一页（多套）
+        const variants = await this.loadVariantsWithRetry(championId, SR_BUILDS_QUEUE_GQL);
         if (variants?.length) {
           sets.push(...buildPlaystyleItemSets(variants, championKey, championName));
-          runeView = variants[0].view;
+          for (const v of variants) runeViews.push(v.view);
+        } else {
+          blitzDebugLog(`import: 英雄 ${championId} 没有单双排出装数据（抓取失败或无行），跳过导入`);
         }
       }
       if (sets.length) {
@@ -370,14 +384,14 @@ class RecommendService {
           blitzDebugLog(`import: 没找到游戏 Config 目录（GAME_PATH=${gamePath || '未配置'}），跳过装备导入`);
         }
       }
-      if (runeView && runeView.mode === 'sr') {
-        const table = await loadRunesTable(runeView.patch).catch(() => null);
-        const page = buildRunePageIds(runeView, table);
-        if (!page) {
+      if (runeViews.length && runeViews[0].mode === 'sr') {
+        const table = await loadRunesTable(runeViews[0].patch).catch(() => null);
+        const pages = buildRunePages(runeViews, championName, table);
+        if (!pages.length) {
           blitzDebugLog('import: 符文页数据不全（缺基石/小符文/次树/碎片），跳过符文导入');
           return;
         }
-        await this.importRunePage(page, championName);
+        await this.importRunePages(pages, championName, championId);
       }
     } catch (error: any) {
       blitzDebugLog(`import: 英雄 ${championId} 导入失败：${error?.message ?? error}`);
@@ -385,25 +399,113 @@ class RecommendService {
     }
   }
 
-  /** LCU 写符文页并激活（GET loadouts → 挑页 → PATCH） */
-  private async importRunePage(page: RunePageIds, championName: string): Promise<void> {
-    const loadouts = await lcuConnector.request('GET', '/lol-loadouts/v4/loadouts/scope/account');
-    const entry = Array.isArray(loadouts) ? loadouts[0] : null;
-    if (!entry?.loadout) {
-      blitzDebugLog('import: 读不到符文页配置（loadouts 为空），跳过符文导入');
-      return;
+  /**
+   * 抓出装变体：失败重试一次（2026-12-30 加）。
+   * 以前 `.catch(() => null)` 把瞬时网络抖动整个吞掉：物品组没写、符文没写、还零日志，
+   * 完全没法排查（Vayne 单双排那局就是这样——数据其实抓得到，锁定那一刻抖动一次就整次落空）。
+   * 现在失败会记日志并隔 2 秒重试一次；仍失败才返回 null（调用方记「没有数据」）。
+   */
+  private async loadVariantsWithRetry(
+    championId: number,
+    queueGql: string
+  ): Promise<BuildVariant[] | null> {
+    try {
+      return await loadChampionBuildVariants(championId, queueGql, {});
+    } catch (error: any) {
+      blitzDebugLog(`import: 出装数据抓取失败（${error?.message ?? error}），2 秒后重试`);
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      try {
+        return await loadChampionBuildVariants(championId, queueGql, {});
+      } catch (error2: any) {
+        blitzDebugLog(`import: 出装数据重试仍失败：${error2?.message ?? error2}`);
+        return null;
+      }
     }
-    const picked = pickLoadoutPage(entry.loadout);
-    if (!picked) {
-      blitzDebugLog(`import: ${MAX_RUNE_PAGES} 页符文页全被占用，跳过符文导入`);
-      return;
+  }
+
+  /**
+   * 串行触发一次导入（2026-12-30 加）。英雄锁定 / GameStart / InProgress 会几乎同时
+   * 触发 importToGame，并发的「清旧 LSS 页 + 建新页」竞态出重复符文页（实测出现两个
+   * 「LSS: 暗夜猎手」）。用 promise 链排队：后一次等前一次完全跑完（清理 + 建页），
+   * 清理才能删掉前一次建的页，最终只留一页。某次失败不阻断后续。
+   * 串行后 GameStart/InProgress 连发也只各建一页——前一页会被后一次的清理删掉。
+   */
+  private queueImport(championId: number): void {
+    this.importChain = this.importChain.then(() => this.importToGame(championId)).catch(() => null);
+  }
+
+  /**
+   * LCU 写多个符文页并激活默认页（2026-12-30 改多套：用户拍板「每个英雄的符文推荐不止一个」）。
+   *
+   * 走 perks API（POST /lol-perks/v1/pages，照 Blitz 主导入 importRunes）：游戏真正的符文源是
+   * 它的当前页。页名「<英雄名>(<主树>/<次树>)」（有意义、不带 LSS 前缀）。每个不同符文组合一页；
+   * 默认页（最热门，pages[0]）最后导入 + current:true——实测 POST 似乎总把新页设当前
+   * （current:false 也变 true），所以靠导入顺序保证默认页最终是当前页；其余页先导入。
+   */
+  private async importRunePages(
+    pages: NamedRunePage[],
+    championName: string,
+    championId: number
+  ): Promise<void> {
+    await this.cleanupStaleRunePages();
+    const ordered = pages.length > 1 ? [...pages.slice(1), pages[0]] : pages;
+    for (const page of ordered) {
+      const body = {
+        current: page === pages[0],
+        championId,
+        championName,
+        swiftplayChampionIds: [championId],
+        name: page.name,
+        primaryStyleId: page.primaryTreeId,
+        subStyleId: page.subTreeId,
+        selectedPerkIds: page.perkIds
+      };
+      await lcuConnector.request('POST', '/lol-perks/v1/pages', body);
     }
-    const pageName = `${RUNE_PAGE_PREFIX} ${championName}`;
-    const body = buildLoadoutPatch(entry.loadout, picked, page.perkIds, pageName);
-    await lcuConnector.request('PATCH', `/lol-loadouts/v4/loadouts/${entry.id}`, body);
     blitzDebugLog(
-      `import: 符文页已写入并激活（第 ${picked.pageNumber} 页，${page.perkIds.length} 个符文，页名「${pageName}」）`
+      `import: 创建了 ${pages.length} 个符文页并激活默认页「${pages[0].name}」（${pages.map((p) => p.name).join('、')}）`
     );
+    // 回读验证：确认 perks 当前页就是默认页（排错用；失败只记日志）
+    await this.verifyRunePage(pages[0].name, pages[0].perkIds);
+  }
+
+  /**
+   * 清掉过期的「工具生成」符文页（isManagedRunePageName 判定）：旧「LSS:」页、Blitz 的「Blitz:」页、
+   * 新格式「英雄(主树/次树)」页。用户手动建的页名不匹配、不碰；失败只记日志。
+   */
+  private async cleanupStaleRunePages(): Promise<void> {
+    try {
+      const pages = await lcuConnector.request('GET', '/lol-perks/v1/pages');
+      const old = Array.isArray(pages)
+        ? pages.filter((p) => typeof p?.name === 'string' && isManagedRunePageName(p.name))
+        : [];
+      for (const p of old) {
+        // 照 Blitz：先 PUT 标记可删（名字清空），再 DELETE；单个失败不影响其它
+        await lcuConnector
+          .request('PUT', `/lol-perks/v1/pages/${p.id}`, { name: '', isDeletable: true })
+          .catch(() => null);
+        await lcuConnector.request('DELETE', `/lol-perks/v1/pages/${p.id}`).catch(() => null);
+      }
+      if (old.length) blitzDebugLog(`import: 清理了 ${old.length} 个旧工具符文页`);
+    } catch (error: any) {
+      blitzDebugLog(`import: 清理旧符文页失败：${error?.message ?? error}`);
+    }
+  }
+
+  /** 回读 perks 当前页确认写入生效（排错用；失败只记日志，不影响主流程） */
+  private async verifyRunePage(pageName: string, perkIds: readonly number[]): Promise<void> {
+    try {
+      const pages = await lcuConnector.request('GET', '/lol-perks/v1/pages');
+      const list = Array.isArray(pages) ? pages : [];
+      const current = list.find((p) => p?.current === true);
+      const currentIds = Array.isArray(current?.selectedPerkIds) ? (current.selectedPerkIds as number[]) : [];
+      const ok = current?.name === pageName && currentIds.length === perkIds.length;
+      blitzDebugLog(
+        `import: 回读验证${ok ? '通过' : '不一致'}（当前页名「${current?.name ?? '无'}」，selectedPerkIds ${currentIds.length}/${perkIds.length}）`
+      );
+    } catch (error: any) {
+      blitzDebugLog(`import: 回读验证失败：${error?.message ?? error}`);
+    }
   }
 }
 
