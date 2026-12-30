@@ -232,12 +232,13 @@ const dedup = (ids: readonly number[]): number[] => Array.from(new Set(ids));
  * 用户 2026-12-30：「不是应该会有好几个种类吗」——之前只取最热门一行、只写一组）。
  * 块：出门装 / 核心出装顺序 / 备选装备；KIWI 另加命运之武器装备（武器来自评级表，
  * 各打法共用）。第一组（场次最多）sortrank 最高，是默认组。
+ * 标题 = 打法标签 + 英雄名（用户 2026-12-30：「LSS评级这几个字就不要了」——不再带
+ * 「LSS 推荐/评级」前缀；标签里的标点已由 builds.ts 的 normalizePlaystyleTag 换成空格）。
  */
 export const buildPlaystyleItemSets = (
   variants: readonly BuildVariant[],
   championKey: string,
   championName: string,
-  titlePrefix: string,
   weapons?: readonly WeaponEntry[]
 ): RecommendedItemSet[] => {
   const sets: RecommendedItemSet[] = [];
@@ -256,7 +257,7 @@ export const buildPlaystyleItemSets = (
     }
     if (!blocks.length) continue;
     sets.push({
-      title: variant.tag ? `${titlePrefix} · ${variant.tag} ${championName}` : `${titlePrefix} · ${championName}`,
+      title: variant.tag ? `${variant.tag} ${championName}` : championName,
       championKey,
       map: 'any',
       mode: 'any',
@@ -293,7 +294,7 @@ export const buildTierItemSets = (
   if (!blocks.length) return [];
   return [
     {
-      title: `LSS 评级 · ${championName}`,
+      title: championName,
       championKey,
       map: 'any',
       mode: 'any',

@@ -16,6 +16,8 @@
         <a-button class="header-action-btn" size="small" @click="doUnPackWadFile">
           解压 WAD
         </a-button>
+        <!-- 出装/符文推荐：按钮 + 弹窗（不再平铺在底部） -->
+        <BuildRecommend :hero-id="heroId"></BuildRecommend>
       </div>
     </header>
 
@@ -100,9 +102,6 @@
           </div>
         </section>
 
-        <!-- 出装/符文推荐（Blitz 数据，模式跟当前对局走） -->
-        <BuildRecommend :hero-id="heroId"></BuildRecommend>
-
         <!-- 底部平铺操作按钮栏 -->
         <footer class="bottom-actions-bar">
           <a-button class="action-btn-ghost" @click="doMkCurrentHero">
@@ -159,6 +158,7 @@
     overlayPath,
     skinPath,
     skinDefaultSuffix,
+    skinSwapEnabled,
     choseDrawerOpen,
   } = useGlobalState();
   let skins_ = ref<skinInfo[]>([]);
@@ -278,7 +278,13 @@
     if (!choseSkinId.value) {
       return;
     }
-    if (lcuState.value && autoChose.value && !choseSkinId.value?.endsWith('00')) {
+    // 自动确认（自动应用）也看换肤总开关：关着就不弹确认框、也不触发构建/注入
+    if (
+      lcuState.value &&
+      autoChose.value &&
+      skinSwapEnabled.value &&
+      !choseSkinId.value?.endsWith('00')
+    ) {
       f_confirmChoseSkin(
         `选择皮肤【${choseSkin.value?.name}】`,
         choseSkin.value.mainImg || getSkinChromaUrl(choseSkin.value)

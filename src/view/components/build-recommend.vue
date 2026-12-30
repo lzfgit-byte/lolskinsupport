@@ -1,15 +1,15 @@
 <template>
-  <section class="build-recommend">
-    <header class="br-header" @click="expanded = !expanded">
-      <span class="br-title">出装 / 符文推荐</span>
-      <span v-if="view" class="br-mode">
+  <!-- 入口按钮（用户 2026-12-30 拍板：「改成按钮弹窗，不需要平铺在下边」）：
+       放在皮肤抽屉顶栏的操作区，点开 a-modal 看推荐内容 -->
+  <a-button class="br-trigger" size="small" @click="openModal">出装 / 符文推荐</a-button>
+
+  <a-modal v-model:open="modalOpen" title="出装 / 符文推荐" :width="820" :footer="null">
+    <div class="br-body">
+      <div v-if="view" class="br-meta">
         {{ view.mode === 'aram' ? '海克斯大乱斗' : '召唤峡谷' }}
         <template v-if="view.patch"> · {{ view.patch }}</template>
-      </span>
-      <span class="br-toggle">{{ expanded ? '收起' : '展开' }}</span>
-    </header>
+      </div>
 
-    <div v-if="expanded" class="br-body">
       <div v-if="loading" class="br-state">正在加载推荐数据…</div>
       <div v-else-if="error" class="br-state">
         {{ error }}
@@ -154,7 +154,7 @@
         </template>
       </template>
     </div>
-  </section>
+  </a-modal>
 </template>
 
 <script setup lang="ts">
@@ -170,19 +170,23 @@
   const runeIcon = (id: number) => `${CDN}/runes/all/${id}.webp`;
   const spellIcon = (id: number) => `${CDN}/blitz/lol/summoner-spells/${id}.webp`;
 
-  const expanded = ref(true);
+  const modalOpen = ref(false);
   const view = ref<BuildsView | null>(null);
   const loading = ref(false);
   const error = ref('');
   let reqToken = 0;
+  /** 当前 view 是哪个英雄的数据：弹窗打开时只补拉没拉过的，避免每个英雄都预拉一遍 */
+  let loadedHeroId = '';
 
   const load = async () => {
     const id = Number(props.heroId);
     if (!Number.isFinite(id) || id <= 0) {
       view.value = null;
+      loadedHeroId = '';
       return;
     }
     const token = ++reqToken;
+    loadedHeroId = props.heroId;
     loading.value = true;
     error.value = '';
     try {
@@ -198,7 +202,21 @@
     }
   };
 
-  watch(() => props.heroId, load, { immediate: true });
+  const openModal = () => {
+    modalOpen.value = true;
+    // 打开时才拉数据：没拉过、或已经切到别的英雄
+    if (loadedHeroId !== props.heroId) {
+      load();
+    }
+  };
+
+  // 弹窗开着切英雄：立刻刷新
+  watch(
+    () => props.heroId,
+    () => {
+      if (modalOpen.value) load();
+    }
+  );
 
   /** 图标拉不到（CDN 改了路径等）就隐藏，不留碎图 */
   const hideIcon = (event: Event) => {
@@ -220,48 +238,25 @@
 </script>
 
 <style scoped lang="less">
-  @panel-bg: #10161d;
   @border-color: #2b3743;
 
-  .build-recommend {
-    border: 1px solid @border-color;
-    background: @panel-bg;
-    max-height: 168px;
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
-    min-height: 0;
-  }
+  /* 入口按钮：跟抽屉顶栏其它操作按钮同一套深色样式 */
+  .br-trigger {
+    border-color: #334655;
+    background: #18222c;
+    color: #e7d9ad;
+    font-weight: 700;
 
-  .br-header {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 7px 12px;
-    cursor: pointer;
-    user-select: none;
-    border-bottom: 1px solid @border-color;
-
-    .br-title {
-      color: #fff2c7;
-      font-size: 13px;
-      font-weight: 700;
-    }
-
-    .br-mode {
-      color: #7f8b97;
-      font-size: 12px;
-    }
-
-    .br-toggle {
-      margin-left: auto;
-      color: #8fc85d;
-      font-size: 11px;
+    &:hover {
+      border-color: #78a85a;
+      background: #1d2a21;
+      color: #ffffff;
     }
   }
 
   .br-body {
+    max-height: 62vh;
     overflow-y: auto;
-    padding: 8px 12px;
     scrollbar-gutter: stable;
 
     &::-webkit-scrollbar {
@@ -271,6 +266,12 @@
       background: #384755;
       border-radius: 3px;
     }
+  }
+
+  .br-meta {
+    color: #7f8b97;
+    font-size: 12px;
+    margin-bottom: 8px;
   }
 
   .br-state {

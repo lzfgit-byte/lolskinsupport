@@ -32,6 +32,7 @@ import {
   buildAramView,
   fetchChampionBuilds,
   loadChampionBuilds,
+  normalizePlaystyleTag,
   parseChampionBuildsJson,
   parseChampionBuildsVariantsJson
 } from './.tmp/recommend/builds.mjs';
@@ -666,13 +667,17 @@ const runesTableFixture = JSON.parse(
   // 物品组：每个打法一个组（Blitz 的做法：build_id 打法标签各写一组、下拉里并列可切换）
   const variants = parseChampionBuildsVariantsJson(buildsFixture, 3);
   assert.ok(variants && variants.length === 3, '盖伦夹具是 3 个打法行');
-  // 按场次降序：AP(243994) > Tank(220022) > AP, Bruiser(46160)
-  assert.deepEqual(variants.map((v) => v.tag), ['AP', 'Tank', 'AP, Bruiser']);
-  const sets = buildPlaystyleItemSets(variants, 'Galio', '盖伦', 'LSS 推荐');
+  // 按场次降序：AP(243994) > Tank(220022) > AP Bruiser(46160)；标签里的逗号已换成空格
+  assert.deepEqual(variants.map((v) => v.tag), ['AP', 'Tank', 'AP Bruiser']);
+  // 标点归一化：任何非字母数字（含中文）的串都换成单个空格
+  assert.equal(normalizePlaystyleTag('AD, Crit, Lethality'), 'AD Crit Lethality');
+  assert.equal(normalizePlaystyleTag('AP／Bruiser·坦克'), 'AP Bruiser 坦克');
+  assert.equal(normalizePlaystyleTag('  Tank  '), 'Tank');
+  const sets = buildPlaystyleItemSets(variants, 'Galio', '盖伦');
   assert.equal(sets.length, 3);
   assert.deepEqual(
     sets.map((s) => s.title),
-    ['LSS 推荐 · AP 盖伦', 'LSS 推荐 · Tank 盖伦', 'LSS 推荐 · AP, Bruiser 盖伦']
+    ['AP 盖伦', 'Tank 盖伦', 'AP Bruiser 盖伦']
   );
   // 第一组（场次最多）sortrank 最高、做默认组；之后严格递减
   assert.equal(sets[0].sortrank, 1000000000);
@@ -692,12 +697,12 @@ const runesTableFixture = JSON.parse(
     }
   }
   // KIWI 主路径：450 的 build 行 + 命运之武器装备（武器来自评级表、各打法共用）
-  const kiwiSets = buildPlaystyleItemSets(variants, 'Galio', '盖伦', 'LSS 评级', [
+  const kiwiSets = buildPlaystyleItemSets(variants, 'Galio', '盖伦', [
     { itemId: 6621, rank: 2 },
     { itemId: 4646, rank: 1 }
   ]);
   assert.equal(kiwiSets.length, 3);
-  assert.ok(kiwiSets[0].title.startsWith('LSS 评级 · '));
+  assert.equal(kiwiSets[0].title, 'AP 盖伦');
   assert.equal(kiwiSets[0].blocks[kiwiSets[0].blocks.length - 1].type, '命运之武器装备');
   assert.deepEqual(
     kiwiSets[0].blocks[kiwiSets[0].blocks.length - 1].items.map((i) => Number(i.id)),

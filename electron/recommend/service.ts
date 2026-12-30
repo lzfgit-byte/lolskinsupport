@@ -344,7 +344,7 @@ class RecommendService {
         const tierView = await this.getBuilds(championId);
         const variants = await loadChampionBuildVariants(championId, ARAM_BUILDS_QUEUE_GQL, {}).catch(() => null);
         if (variants?.length && tierView) {
-          sets.push(...buildPlaystyleItemSets(variants, championKey, championName, 'LSS 评级', tierView.weapons));
+          sets.push(...buildPlaystyleItemSets(variants, championKey, championName, tierView.weapons));
         } else if (tierView) {
           sets.push(...buildTierItemSets(tierView, championKey, championName));
         }
@@ -352,7 +352,7 @@ class RecommendService {
         // 召唤峡谷：每个打法（build_id 标签）一个物品组；符文仍取最热门一行
         const variants = await loadChampionBuildVariants(championId, SR_BUILDS_QUEUE_GQL, {}).catch(() => null);
         if (variants?.length) {
-          sets.push(...buildPlaystyleItemSets(variants, championKey, championName, 'LSS 推荐'));
+          sets.push(...buildPlaystyleItemSets(variants, championKey, championName));
           runeView = variants[0].view;
         }
       }

@@ -288,6 +288,15 @@ const parseBuildRow = (best: Record<string, any>, championId: number): BuildsVie
 };
 
 /**
+ * 打法标签里的标点换成空格（用户 2026-12-30：「里边把标点符号换成空格」）。
+ * Blitz 原文带逗号等标点（如「AP, Bruiser」）；除 ASCII 字母数字和中文以外的
+ * 连续字符都当一个标点，替换成单个空格后合并空白、去首尾。
+ * （不用 `\p{L}` 的 `u` 标志：tsconfig.node.json 没写 target，默认 ES5 报 TS1501。）
+ */
+export const normalizePlaystyleTag = (raw: string): string =>
+  raw.replace(/[^A-Za-z0-9\u4e00-\u9fff]+/g, ' ').replace(/\s+/g, ' ').trim();
+
+/**
  * 解析 champion_builds_tags 响应（纯函数）：每行一个变体（按 games 降序），
  * [0] 是最热门的一行（默认推荐）。没有行时返回 null。
  */
@@ -299,7 +308,7 @@ export const parseChampionBuildsVariantsJson = (json: unknown, championId: numbe
     const record = row as Record<string, any>;
     const tagRaw = record.build_id?.primary_tags_f3pie;
     variants.push({
-      tag: typeof tagRaw === 'string' ? tagRaw : '',
+      tag: typeof tagRaw === 'string' ? normalizePlaystyleTag(tagRaw) : '',
       games: num(record.games) ?? 0,
       view: parseBuildRow(record, championId)
     });
